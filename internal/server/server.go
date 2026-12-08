@@ -2,8 +2,12 @@
 package server
 
 import (
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -38,25 +42,29 @@ type ScanFile struct {
 }
 
 type App struct {
-	cfg      *config.Config
-	st       *store.Store
-	webFS    fs.FS
-	mu       sync.Mutex
-	client   s3x.StorageClient
-	mode     string // "s3" | "console"
-	sessions map[string]*logs.Session
-	jobs     map[string]*Job
+	cfg          *config.Config
+	st           *store.Store
+	webFS        fs.FS
+	authPass     string // APP_PASSWORD — rỗng = không khóa
+	mu           sync.Mutex
+	client       s3x.StorageClient
+	mode         string // "s3" | "console"
+	sessions     map[string]*logs.Session
+	jobs         map[string]*Job
+	shutdownCh   chan struct{}
+	shutdownOnce sync.Once
 }
 
-func New(cfg *config.Config, st *store.Store, webFS embed.FS) (*App, error) {
+func New(cfg *config.Config, st *store.Store, webFS embed.FS, authPass string) (*App, error) {
 	sub, err := fs.Sub(webFS, "web")
 	if err != nil {
 		return nil, err
 	}
 	app := &App{
-		cfg: cfg, st: st, webFS: sub,
-		sessions: map[string]*logs.Session{},
-		jobs:     map[string]*Job{},
+		cfg: cfg, st: st, webFS: sub, authPass: authPass,
+		sessions:   map[string]*logs.Session{},
+		jobs:       map[string]*Job{},
+		shutdownCh: make(chan struct{}),
 	}
 	app.reconnect()
 	go app.gcLoop()
@@ -160,6 +168,8 @@ func readBody(w http.ResponseWriter, r *http.Request, v any) bool {
 func (a *App) Routes() http.Handler {
 	mux := http.NewServeMux()
 
+	mux.HandleFunc("GET /healthz", handleHealth)
+	mux.HandleFunc("POST /api/login", a.handleLogin)
 	mux.HandleFunc("GET /api/state", a.handleState)
 	mux.HandleFunc("POST /api/config", a.handleSaveConfig)
 	mux.HandleFunc("POST /api/settings", a.handleSaveSettings)
@@ -174,15 +184,102 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("GET /api/session/{id}/info", a.handleSessionInfo)
 	mux.HandleFunc("GET /api/session/{id}/entries", a.handleEntries)
 	mux.HandleFunc("GET /api/session/{id}/search", a.handleSearch)
+	mux.HandleFunc("GET /api/session/{id}/export", a.handleExport)
 	mux.HandleFunc("DELETE /api/session/{id}", a.handleCloseSession)
 	mux.HandleFunc("GET /api/cache", a.handleCacheStats)
 	mux.HandleFunc("POST /api/cache/delete", a.handleCacheDelete)
 	mux.HandleFunc("POST /api/cache/open", a.handleCacheOpen)
 	mux.HandleFunc("POST /api/import-local", a.handleImportLocal)
 	mux.HandleFunc("POST /api/import-upload", a.handleImportUpload)
+	mux.HandleFunc("POST /api/shutdown", a.handleShutdown)
 
 	mux.Handle("GET /", http.FileServerFS(a.webFS))
-	return mux
+	return a.authGate(mux)
+}
+
+// ShutdownRequested cho phép main dừng HTTP server theo yêu cầu từ UI local.
+func (a *App) ShutdownRequested() <-chan struct{} { return a.shutdownCh }
+
+func (a *App) handleShutdown(w http.ResponseWriter, _ *http.Request) {
+	if a.cfg.Host != "127.0.0.1" && a.cfg.Host != "localhost" && a.cfg.Host != "::1" {
+		fail(w, http.StatusForbidden, fmt.Errorf("chỉ được thoát từ app local"))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	a.shutdownOnce.Do(func() { close(a.shutdownCh) })
+}
+
+// ---------- auth gate (VPS mode) ----------
+
+const authCookie = "lvsess"
+
+func sessionToken(pass string) string {
+	h := sha256.Sum256([]byte("logviewer:" + pass))
+	return hex.EncodeToString(h[:])
+}
+
+// authGate: nếu đặt APP_PASSWORD, mọi request (trừ /api/login và file tĩnh của trang
+// đăng nhập) phải mang cookie phiên hợp lệ. Trang tĩnh vẫn được trả để app tự hiện
+// màn hình nhập mật khẩu khi gọi API gặp 401.
+func (a *App) authGate(next http.Handler) http.Handler {
+	if a.authPass == "" {
+		return next
+	}
+	want := sessionToken(a.authPass)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ck, err := r.Cookie(authCookie); err == nil && subtle.ConstantTimeCompare([]byte(ck.Value), []byte(want)) == 1 {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == "/api/login" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == "/healthz" {
+			handleHealth(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusUnauthorized)
+			json.NewEncoder(w).Encode(map[string]string{"error": "Cần đăng nhập", "auth": "required"})
+			return
+		}
+		// trang tĩnh: vẫn trả về để SPA tự chuyển sang màn hình khóa
+		next.ServeHTTP(w, r)
+	})
+}
+
+func handleHealth(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("ok\n"))
+}
+
+func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if a.authPass == "" {
+		writeJSON(w, 200, map[string]bool{"ok": true})
+		return
+	}
+	var body struct {
+		Password string `json:"password"`
+	}
+	if !readBody(w, r, &body) {
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(body.Password), []byte(a.authPass)) != 1 {
+		time.Sleep(600 * time.Millisecond) // chậm tay kẻ dò mật khẩu
+		fail(w, 401, fmt.Errorf("mật khẩu không đúng"))
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     authCookie,
+		Value:    sessionToken(a.authPass),
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   86400 * 30,
+	})
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (a *App) handleState(w http.ResponseWriter, r *http.Request) {
@@ -585,12 +682,30 @@ func (a *App) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if m, err := strconv.Atoi(r.URL.Query().Get("max")); err == nil && m > 0 && m <= 100000 {
 		max = m
 	}
-	matches, total, truncated, err := s.Search(q, level, max)
+	matches, total, truncated, err := s.Search(q, level, max, r.Context())
 	if err != nil {
 		fail(w, 500, err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"matches": matches, "total": total, "truncated": truncated})
+}
+
+func (a *App) handleExport(w http.ResponseWriter, r *http.Request) {
+	s := a.getSession(r.PathValue("id"))
+	if s == nil {
+		fail(w, 404, fmt.Errorf("session không tồn tại hoặc đã hết hạn"))
+		return
+	}
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Disposition", `attachment; filename="log-filtered.txt.gz"`)
+	gz := gzip.NewWriter(w)
+	count, err := s.ExportSearch(gz, r.URL.Query().Get("q"), r.URL.Query().Get("level"), r.Context())
+	if closeErr := gz.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		log.Printf("export search failed after %d entries: %v", count, err)
+	}
 }
 
 func (a *App) handleCloseSession(w http.ResponseWriter, r *http.Request) {

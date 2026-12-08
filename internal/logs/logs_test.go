@@ -1,6 +1,8 @@
 package logs
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -163,4 +165,111 @@ func TestSearch(t *testing.T) {
 	if count != 5 {
 		t.Errorf("dừng sớm không hoạt động: %d", count)
 	}
+}
+
+func TestSearchMultipleConditions(t *testing.T) {
+	content := strings.Join([]string{
+		"2026-09-15T14:49:24.108Z  INFO 1 --- [app] [worker-1] c.e.Info : timeout waiting for retry",
+		"2026-09-15T14:49:25.108Z  ERROR 1 --- [app] [worker-2] c.e.Bank : timeout waiting for retry",
+		"2026-09-15T14:49:26.108Z  ERROR 1 --- [app] [worker-2] c.e.Bank : timeout health check",
+	}, "\n") + "\n"
+	ix, err := BuildIndex(writeTestFile(t, content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hits []int64
+	err = Search(ix, `"timeout waiting" level:ERROR thread:worker-2 -retry`, "", func(local int64, _ Entry) bool {
+		hits = append(hits, local)
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 0 {
+		t.Fatalf("negative term phải loại kết quả, got %v", hits)
+	}
+
+	hits = nil
+	err = Search(ix, `"timeout waiting" level:ERROR thread:worker-2`, "", func(local int64, _ Entry) bool {
+		hits = append(hits, local)
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 || hits[0] != 1 {
+		t.Fatalf("lọc nhiều điều kiện = %v, want [1]", hits)
+	}
+
+	hits = nil
+	err = SearchScan(ix, `timeout level:ERROR thread:worker-2 -health`, "", context.Background(), func(local int64, _ Entry) bool {
+		hits = append(hits, local)
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 || hits[0] != 1 {
+		t.Fatalf("SearchScan nhiều điều kiện = %v, want [1]", hits)
+	}
+
+	hits = nil
+	err = Search(ix, "", "INFO,ERROR", func(local int64, _ Entry) bool {
+		hits = append(hits, local)
+		return true
+	})
+	if err != nil || len(hits) != 3 {
+		t.Fatalf("multi-level search = %v err=%v, want all 3", hits, err)
+	}
+	hits = nil
+	err = Search(ix, "", "-INFO", func(local int64, _ Entry) bool {
+		hits = append(hits, local)
+		return true
+	})
+	if err != nil || len(hits) != 2 || hits[0] != 1 || hits[1] != 2 {
+		t.Fatalf("excluded-level search = %v err=%v, want [1 2]", hits, err)
+	}
+
+	hits = nil
+	err = Search(ix, `timeout AND worker-2`, "", func(local int64, _ Entry) bool {
+		hits = append(hits, local)
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 2 || hits[0] != 1 || hits[1] != 2 {
+		t.Fatalf("AND search = %v, want [1 2]", hits)
+	}
+
+	orContent := strings.Join([]string{
+		"2026-09-15T14:49:24.108Z  INFO 1 --- [app] [worker-1] c.e.Info : GET /seat/123",
+		"2026-09-15T14:49:25.108Z  INFO 1 --- [app] [worker-1] c.e.Info : GET /issue/456",
+		"2026-09-15T14:49:26.108Z  INFO 1 --- [app] [worker-1] c.e.Info : GET /health",
+	}, "\n") + "\n"
+	orIndex, err := BuildIndex(writeTestFile(t, orContent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits = nil
+	err = Search(orIndex, "/seat OR /issue", "", func(local int64, _ Entry) bool {
+		hits = append(hits, local)
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 2 || hits[0] != 0 || hits[1] != 1 {
+		t.Fatalf("OR search = %v, want [0 1]", hits)
+	}
+
+	var exported bytes.Buffer
+	count, err := orIndexSession(orIndex).ExportSearch(&exported, "/seat OR /issue", "", context.Background())
+	if err != nil || count != 2 || !strings.Contains(exported.String(), "/seat/123") || !strings.Contains(exported.String(), "/issue/456") {
+		t.Fatalf("export search count=%d err=%v body=%q", count, err, exported.String())
+	}
+}
+
+func orIndexSession(ix *FileIndex) *Session {
+	return NewSession("test", []*FileIndex{ix}, []FileMeta{{Name: ix.Name, Entries: ix.Entries}})
 }

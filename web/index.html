@@ -37,12 +37,28 @@
   </div>
 </div>
 
+<!-- KHÓA TRUY CẬP (VPS mode) -->
+<div id="gate" class="overlay hidden">
+  <div class="card setup-card">
+    <h1>Log Viewer</h1>
+    <p class="muted">Trang này được bảo vệ — nhập mật khẩu truy cập (đặt ở biến <code>APP_PASSWORD</code> trên server).</p>
+    <label>Mật khẩu truy cập
+      <input id="gt-pass" type="password" autocomplete="current-password">
+    </label>
+    <div class="row">
+      <button id="gt-go" class="primary">Vào xem logs</button>
+      <span id="gt-msg" class="msg"></span>
+    </div>
+  </div>
+</div>
+
 <header>
   <div class="brand">Log Viewer <span id="bucket-badge" class="badge hidden"></span></div>
   <div class="spacer"></div>
   <button id="btn-import" title="Mở file .tar.gz đã tải sẵn trên máy">Mở file .tar.gz</button>
   <button id="btn-cache" title="Quản lý & dọn rác file log đã tải">Cache</button>
   <button id="btn-settings">Cài đặt</button>
+  <button id="btn-quit" class="danger" title="Đóng server local và thoát Log Viewer">Thoát</button>
 </header>
 
 <!-- CHỌN KHOẢNG THỜI GIAN -->
@@ -74,9 +90,10 @@
 <main id="viewer" class="hidden">
   <div class="toolbar">
     <button id="btn-back" title="Quay lại chọn khoảng thời gian">← Chọn ngày</button>
-    <input id="search" placeholder="Tìm trong logs… (Enter)" spellcheck="false">
-    <div class="chips" id="level-chips">
-      <button data-level="" class="on">Tất cả</button>
+    <input id="search" aria-label="Tìm trong logs" placeholder="Tìm lỗi, traceId, API… (Enter)" title="AND · OR · \"cụm từ\" · -loại trừ · level:ERROR · thread:tomcat · logger:bank" spellcheck="false">
+    <button id="btn-advanced" title="Tạo nhiều điều kiện bằng các ô riêng">＋ Bộ lọc</button>
+    <div class="chips" id="level-chips" title="Bấm để chọn nhiều level · giữ Shift để loại trừ">
+      <button data-level="" class="on" title="Bỏ chọn level">Tất cả</button>
       <button data-level="ERROR">ERROR</button>
       <button data-level="WARN">WARN</button>
       <button data-level="INFO">INFO</button>
@@ -87,11 +104,24 @@
     <button id="btn-tz" title="Đổi giữa giờ máy (UTC+7) và giờ gốc UTC">Giờ máy</button>
     <button id="btn-end" title="Nhảy tới dòng cuối">Về cuối</button>
     <label class="jumpl">Đến dòng <input id="jump-line" type="number" min="1" placeholder="#"></label>
+    <span id="jump-status" class="jump-status" aria-live="polite"></span>
     <span class="spacer"></span>
     <button id="btn-json" title="Bật/tắt khung xem JSON bên phải (rê chuột vào đoạn JSON để xem nhanh)">Khung JSON</button>
   </div>
+  <section id="advanced-filter" class="hidden" aria-label="Bộ lọc nhiều điều kiện">
+    <div class="advanced-head"><b>Bộ lọc nhiều điều kiện</b><span>Dòng đầu là A; các dòng sau chọn <b>AND = A và B</b> hoặc <b>OR = A hoặc B</b>.</span></div>
+    <div id="advanced-rows"></div>
+    <div class="advanced-actions">
+      <button id="btn-add-condition" class="small">＋ Thêm điều kiện</button>
+      <button id="btn-apply-advanced" class="small primary">Tìm kiếm</button>
+      <button id="btn-close-advanced" class="small">Đóng</button>
+    </div>
+  </section>
   <div id="filter-bar" class="hidden">
+    <span class="filter-kicker">KẾT QUẢ TÌM</span>
     <span id="filter-text"></span>
+    <span class="filter-hint">Bấm dòng để mở log tổng · AND · OR · &quot;cụm từ&quot; · -loại trừ · level:/thread:/logger:</span>
+    <button id="btn-export-filter" class="small" title="Tải toàn bộ kết quả lọc thành file .txt.gz">Xuất .txt.gz</button>
     <button id="btn-clear-filter" class="small">Bỏ lọc, xem toàn bộ</button>
   </div>
   <div id="sess-info" class="muted thin"></div>

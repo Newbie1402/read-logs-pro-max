@@ -2,11 +2,13 @@ package logs
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"os"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 const chunkSize = 64 * 1024
@@ -84,7 +86,7 @@ type entryReader struct {
 	f    *os.File
 	r    *bufio.Reader
 	ix   *FileIndex
-	off  int64 // byte offset hiện tại của r
+	off  int64  // byte offset hiện tại của r
 	rest string // dòng dư từ lần đọc trước
 }
 
@@ -240,19 +242,11 @@ func Search(ix *FileIndex, q, level string, cb func(local int64, e Entry) bool) 
 		return err
 	}
 	defer er.Close()
-	wantLevel := strings.ToUpper(level)
-	qLower := strings.ToLower(q)
+	query := parseSearchQuery(q, level)
 	local := int64(0)
 	er.scanFrom(func(re rawEntry) bool {
 		e := toEntry(re)
-		match := true
-		if wantLevel != "" && wantLevel != "ALL" {
-			match = e.Level == wantLevel
-		}
-		if match && qLower != "" {
-			match = strings.Contains(strings.ToLower(e.Raw), qLower)
-		}
-		if match {
+		if query.matches(re.lines) {
 			if !cb(local, e) {
 				return false
 			}
@@ -261,6 +255,368 @@ func Search(ix *FileIndex, q, level string, cb func(local int64, e Entry) bool) 
 		return true
 	})
 	return nil
+}
+
+// ---------- search nhanh cho file lớn (hàng triệu dòng) ----------
+
+type searchQuery struct {
+	include       []string
+	exclude       []string
+	alternatives  []*searchQuery
+	level         string
+	levels        []string
+	thread        string
+	logger        string
+	excludeLevels []string
+}
+
+// parseSearchQuery hỗ trợ cụm từ trong dấu ngoặc kép, điều kiện theo header,
+// AND/OR và từ khóa loại trừ.
+func parseSearchQuery(q, level string) searchQuery {
+	query := searchQuery{}
+	for _, value := range strings.Split(strings.ToUpper(strings.TrimSpace(level)), ",") {
+		value = strings.TrimSpace(value)
+		if value == "" || value == "ALL" {
+			continue
+		}
+		if strings.HasPrefix(value, "-") && len(value) > 1 {
+			query.excludeLevels = append(query.excludeLevels, value[1:])
+		} else {
+			query.levels = append(query.levels, value)
+		}
+	}
+	tokens := splitSearchTokens(q)
+	if groups := splitSearchOR(tokens); len(groups) > 1 {
+		for _, group := range groups {
+			branch := parseSearchQuery(strings.Join(group, " "), level)
+			query.alternatives = append(query.alternatives, &branch)
+		}
+		return query
+	}
+	structured := false
+	for _, token := range tokens {
+		if strings.EqualFold(token, "AND") || strings.HasPrefix(token, "-") || strings.ContainsRune(token, ':') || strings.ContainsRune(q, '"') || strings.ContainsRune(q, '\'') {
+			structured = true
+			break
+		}
+	}
+	// Giữ tương thích với cách tìm cũ: truy vấn tự do có khoảng trắng là
+	// một chuỗi liên tục. Muốn AND nhiều từ, dùng field hoặc -loại trừ.
+	if !structured && len(tokens) > 1 {
+		if phrase := strings.TrimSpace(q); phrase != "" {
+			query.include = []string{phrase}
+		}
+		return query
+	}
+	for _, token := range tokens {
+		if token == "" || token == "+" || strings.EqualFold(token, "AND") {
+			continue
+		}
+		negative := strings.HasPrefix(token, "-") && len(token) > 1
+		if negative {
+			token = token[1:]
+		}
+		key, value := token, ""
+		if i := strings.IndexByte(token, ':'); i > 0 {
+			key, value = strings.ToLower(token[:i]), token[i+1:]
+		}
+		if value != "" {
+			switch key {
+			case "level", "lv":
+				if negative {
+					query.excludeLevels = append(query.excludeLevels, strings.ToUpper(value))
+				} else {
+					query.levels = []string{strings.ToUpper(value)}
+				}
+				continue
+			case "thread", "th":
+				if !negative {
+					query.thread = value
+					continue
+				}
+			case "logger", "log":
+				if !negative {
+					query.logger = value
+					continue
+				}
+			}
+		}
+		if negative {
+			query.exclude = append(query.exclude, token)
+		} else {
+			query.include = append(query.include, token)
+		}
+	}
+	return query
+}
+
+func splitSearchOR(tokens []string) [][]string {
+	var groups [][]string
+	var current []string
+	for _, token := range tokens {
+		if strings.EqualFold(token, "OR") {
+			if len(current) == 0 {
+				return nil
+			}
+			groups = append(groups, current)
+			current = nil
+			continue
+		}
+		current = append(current, token)
+	}
+	if len(groups) == 0 || len(current) == 0 {
+		return nil
+	}
+	return append(groups, current)
+}
+
+func splitSearchTokens(q string) []string {
+	var out []string
+	var b strings.Builder
+	var quote rune
+	escaped := false
+	flush := func() {
+		if b.Len() > 0 {
+			out = append(out, b.String())
+			b = strings.Builder{}
+		}
+	}
+	for _, r := range q {
+		if escaped {
+			b.WriteRune(r)
+			escaped = false
+			continue
+		}
+		if r == '\\' {
+			escaped = true
+			continue
+		}
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+			} else {
+				b.WriteRune(r)
+			}
+			continue
+		}
+		if r == '\'' || r == '"' {
+			quote = r
+		} else if unicode.IsSpace(r) {
+			flush()
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	if escaped {
+		b.WriteByte('\\')
+	}
+	flush()
+	return out
+}
+
+func (q searchQuery) matches(lines []string) bool {
+	if len(lines) == 0 {
+		return false
+	}
+	if len(q.alternatives) > 0 {
+		for _, alternative := range q.alternatives {
+			if alternative.matches(lines) {
+				return true
+			}
+		}
+		return false
+	}
+	_, level, _, thread, logger, _, ok := ParseHeader(lines[0])
+	if len(q.levels) > 0 {
+		levelMatch := false
+		for _, wanted := range q.levels {
+			if ok && level == wanted {
+				levelMatch = true
+				break
+			}
+		}
+		if !levelMatch {
+			return false
+		}
+	}
+	for _, excluded := range q.excludeLevels {
+		if ok && level == excluded {
+			return false
+		}
+	}
+	if q.thread != "" && (!ok || !containsFold(thread, q.thread)) {
+		return false
+	}
+	if q.logger != "" && (!ok || !containsFold(logger, q.logger)) {
+		return false
+	}
+	for _, term := range q.include {
+		if !containsInLines(lines, term) {
+			return false
+		}
+	}
+	for _, term := range q.exclude {
+		if containsInLines(lines, term) {
+			return false
+		}
+	}
+	return true
+}
+
+func containsInLines(lines []string, term string) bool {
+	for _, line := range lines {
+		if containsFold(line, term) {
+			return true
+		}
+	}
+	return false
+}
+
+func lowerByte(c byte) byte {
+	if c >= 'A' && c <= 'Z' {
+		return c + 32
+	}
+	return c
+}
+
+// containsFold: chứa sub (không phân biệt hoa thường ASCII), KHÔNG cấp phát.
+// Dò byte đầu bằng IndexByte (SIMD) rồi so phần còn lại — nhanh gấp nhiều lần
+// so với strings.Contains(strings.ToLower(s)) vốn cấp phát cho từng dòng.
+func containsFold(s, sub string) bool {
+	if sub == "" {
+		return true
+	}
+	n := len(sub)
+	if n > len(s) {
+		return false
+	}
+	l0, u0 := lowerByte(sub[0]), upperByte(sub[0])
+	for i := 0; i+n <= len(s); {
+		j := -1
+		if l0 != u0 {
+			jl := strings.IndexByte(s[i:], l0)
+			ju := strings.IndexByte(s[i:], u0)
+			switch {
+			case jl < 0:
+				j = ju
+			case ju < 0:
+				j = jl
+			case jl < ju:
+				j = jl
+			default:
+				j = ju
+			}
+		} else {
+			j = strings.IndexByte(s[i:], l0)
+		}
+		if j < 0 || i+j+n > len(s) {
+			return false
+		}
+		if foldEq(s[i+j:i+j+n], sub) {
+			return true
+		}
+		i += j + 1
+	}
+	return false
+}
+
+func upperByte(c byte) byte {
+	if c >= 'a' && c <= 'z' {
+		return c - 32
+	}
+	return c
+}
+
+func foldEq(a, b string) bool {
+	for k := 0; k < len(b); k++ {
+		if lowerByte(a[k]) != lowerByte(b[k]) {
+			return false
+		}
+	}
+	return true
+}
+
+// SearchScan: quét tối ưu — kiểm tra khớp theo từng dòng thô (không cấp phát),
+// chỉ build Entry khi entry thực sự khớp; Raw để rỗng (kết quả search gọn,
+// nội dung đầy đủ fetch sau qua /entries). ctx cho phép hủy giữa chừng.
+func SearchScan(ix *FileIndex, q, level string, ctx context.Context, cb func(local int64, e Entry) bool) error {
+	er, err := openEntryReader(ix, 0)
+	if err != nil {
+		return err
+	}
+	defer er.Close()
+
+	query := parseSearchQuery(q, level)
+
+	var buf []string // dòng của entry đang mở (tái sử dụng)
+	started := false // entry hiện tại có bắt đầu bằng dòng header hay không
+	local := int64(0)
+
+	flush := func() bool {
+		if len(buf) > 0 && started {
+			if query.matches(buf) {
+				e := buildEntry(buf)
+				if !cb(local, e) {
+					return false
+				}
+			}
+			local++
+		}
+		buf = buf[:0]
+		started = false
+		return true
+	}
+
+	for {
+		if local&1023 == 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			default:
+			}
+		}
+		line, ok := er.nextLine()
+		if ok && IsStart(line) {
+			if len(buf) > 0 {
+				if !flush() {
+					return nil
+				}
+			}
+			buf = append(buf, line)
+			started = true
+		} else if ok {
+			if started {
+				buf = append(buf, line)
+			}
+			// dòng rác trước entry đầu tiên: bỏ qua
+		}
+		if !ok {
+			if !flush() {
+				return nil
+			}
+			return nil
+		}
+	}
+}
+
+// buildEntry: entry từ các dòng đã thu thập (chỉ gọi khi entry khớp).
+// Raw rỗng — dùng cho kết quả search (payload gọn); hiển thị chỉ cần Msg.
+func buildEntry(lines []string) Entry {
+	header := lines[0]
+	ts, level, _, thread, logger, msg, ok := ParseHeader(header)
+	var disp string
+	if ok {
+		var b strings.Builder
+		b.WriteString(msg)
+		for _, l := range lines[1:] {
+			b.WriteByte('\n')
+			b.WriteString(l)
+		}
+		disp = b.String()
+	} else {
+		disp = strings.Join(lines, "\n")
+	}
+	return Entry{TS: ts, Level: level, Thread: thread, Logger: logger, Msg: disp}
 }
 
 // Session: tập nhiều file đã gộp, sắp xếp theo (date, hour, tên file).
@@ -327,11 +683,13 @@ func (s *Session) Read(from, count int64) []Entry {
 }
 
 // Search toàn session; trả về tối đa maxResult entry khớp (kèm nội dung) + tổng số khớp.
-func (s *Session) Search(q, level string, maxResult int) (matches []Entry, total int64, truncated bool, err error) {
+// Dùng SearchScan (quét nhanh không cấp phát cho từng dòng) — Raw rỗng để payload gọn;
+// nội dung đầy đủ của dòng nào cần copy thì fetch riêng qua /entries.
+func (s *Session) Search(q, level string, maxResult int, ctx context.Context) (matches []Entry, total int64, truncated bool, err error) {
 	matches = []Entry{}
 	for fi, f := range s.Files {
 		base := s.Cut[fi]
-		err = Search(f, q, level, func(local int64, e Entry) bool {
+		err = SearchScan(f, q, level, ctx, func(local int64, e Entry) bool {
 			total++
 			if int64(len(matches)) < int64(maxResult) {
 				e.Idx = base + local
@@ -345,4 +703,37 @@ func (s *Session) Search(q, level string, maxResult int) (matches []Entry, total
 	}
 	truncated = total > int64(maxResult)
 	return
+}
+
+// ExportSearch ghi toàn bộ entry khớp truy vấn ra writer, không giới hạn 20.000 kết quả.
+func (s *Session) ExportSearch(w io.Writer, q, level string, ctx context.Context) (count int64, err error) {
+	query := parseSearchQuery(q, level)
+	for _, ix := range s.Files {
+		er, openErr := openEntryReader(ix, 0)
+		if openErr != nil {
+			return count, openErr
+		}
+		var writeErr error
+		er.scanFrom(func(re rawEntry) bool {
+			select {
+			case <-ctx.Done():
+				writeErr = ctx.Err()
+				return false
+			default:
+			}
+			if !query.matches(re.lines) {
+				return true
+			}
+			if _, writeErr = io.WriteString(w, strings.Join(re.lines, "\n")+"\n"); writeErr != nil {
+				return false
+			}
+			count++
+			return true
+		})
+		er.Close()
+		if writeErr != nil {
+			return count, writeErr
+		}
+	}
+	return count, nil
 }

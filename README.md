@@ -24,7 +24,10 @@ Một file nhị phân duy nhất ~9 MB, không cần cài đặt gì thêm, RAM
 - Level tô màu: ERROR / WARN / INFO / DEBUG; dòng ERROR có nền gợn đỏ nhẹ.
 - Stack trace / exception được gộp vào đúng dòng log cha.
 - **Kéo giãn từng cột** (thời gian, thread, logger…) — độ rộng được ghi nhớ.
-- **Tìm kiếm** không phân biệt hoa thường + lọc theo level, từ khớp được **tô nổi** ngay trong dòng.
+- **Tìm kiếm nhiều điều kiện** không phân biệt hoa thường + lọc theo level, từ khớp được **tô nổi** ngay trong dòng. Hỗ trợ `AND` ngầm định, `OR`, cụm từ trong dấu ngoặc kép, loại trừ bằng `-`, và field `level:`, `thread:`, `logger:`. Ví dụ: `/seat OR /issue` hoặc `timeout level:ERROR thread:tomcat -health`. Truy vấn văn bản thuần nhiều từ vẫn được giữ như một cụm liên tục để tương thích.
+- Có thể chọn nhiều level cùng lúc (ví dụ `ERROR` + `WARN`); giữ **Shift** khi bấm level để loại trừ level đó.
+- Bấm một kết quả search sẽ mở đúng dòng đó trong log tổng; dòng đích được căn giữa và tô sáng để đọc thêm context trước/sau.
+- Khi đang lọc, bấm **Xuất .txt.gz** để tải toàn bộ kết quả thành file text nén, tiện gửi cho người khác xem.
 - **Nhảy tới dòng #** bất kỳ, nút Về cuối, copy nguyên dòng bằng cách bấm vào số dòng.
 
 ### JSON trong log
@@ -67,8 +70,10 @@ Xem `.env.example` cho đầy đủ các tùy chọn (`PORT`, `CACHE_DIR`, `KEEP
 
 ### 2. Khởi động
 
-- **macOS**: mở Terminal, kéo file `LogViewer-macOS-arm64` (Apple Silicon) hoặc `LogViewer-macOS-amd64` (Intel) vào cửa sổ, Enter.
-- **Windows**: double-click `LogViewer-Windows-amd64.exe`.
+- **macOS**: chạy `./build.sh mac-app` để tạo `dist/LogViewer.app`, sau đó kéo app này vào Dock và bấm để mở nhanh. Nút **Thoát** trong giao diện sẽ dừng server local gọn gàng, không cần quay lại Terminal bấm Ctrl+C.
+- Nếu không cần app bundle: mở Terminal, kéo file `LogViewer-macOS-arm64` (Apple Silicon) hoặc `LogViewer-macOS-amd64` (Intel) vào cửa sổ, Enter.
+- **Windows**: double-click `LogViewer-Windows-amd64.exe`; bản build có icon nhúng trực tiếp và chạy dạng GUI, không bật console đen.
+- **Linux**: giải nén `LogViewer-linux-amd64.tar.gz` hoặc `LogViewer-linux-arm64.tar.gz`, chạy `./LogViewer`; file `LogViewer.desktop` dùng để tạo shortcut trong menu ứng dụng.
 
 Trình duyệt tự mở tại `http://localhost:8765` (đổi cổng bằng `PORT` trong `.env`).
 
@@ -123,12 +128,188 @@ Mọi thứ xóa được an toàn trong app — file gốc trên MinIO không b
 
 ---
 
+---
+
+## Deploy lên VPS (cho cả team dùng chung)
+
+Nhánh `vps-deploy` chứa bản tối ưu cho chạy nền web: bind ngoài + khóa bằng mật khẩu + build Linux.
+
+### 1. Build & đẩy file lên server
+
+```sh
+git checkout vps-deploy
+./build.sh          # có thêm LogViewer-linux-amd64 / -arm64 trong dist/
+```
+
+Copy 2 file lên VPS (thay IP của bạn):
+
+```sh
+scp dist/LogViewer-linux-amd64 deploy/logviewer.service root@<IP-VPS>:/tmp/
+ssh root@<IP-VPS> "
+  mkdir -p /opt/logviewer && mv /tmp/LogViewer-linux-amd64 /opt/logviewer/ &&
+  useradd -r -s /usr/sbin/nologin logviewer 2>/dev/null;
+  cp /tmp/logviewer.service /etc/systemd/system/ && nano /opt/logviewer/.env
+"
+```
+
+### 2. File `.env` trên VPS
+
+```env
+MINIO_CONSOLE_URL=https://minio.uongoc.vn
+MINIO_LOGIN_URL=https://minio.uongoc.vn/login
+MINIO_USERNAME=xxxx
+MINIO_PASSWORD=xxxx
+MINIO_BANK_TRANSACTION_BUCKET=accounting-file-logs
+
+HOST=0.0.0.0          # cho phép truy cập từ ngoài
+APP_PASSWORD=matkhau-team   # BẮT BUỘC đặt khi để public
+AUTO_CLEAN_DAYS=14
+```
+
+### 3. Chạy như service
+
+```sh
+chmod +x /opt/logviewer/LogViewer-linux-amd64
+chown -R logviewer:logviewer /opt/logviewer
+systemctl daemon-reload
+systemctl enable --now logviewer
+journalctl -u logviewer -f     # xem log app
+```
+
+App chạy ở cổng 8765. Đặt nginx phía trước để có HTTPS + domain:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name logs.uongoc.vn;
+    # ssl_certificate ...; ssl_certificate_key ...;
+
+    location / {
+        proxy_pass http://127.0.0.1:8765;
+        proxy_set_header Host $host;
+        proxy_read_timeout 300s;    # tải archive lớn
+        proxy_buffering off;        # stream log mượt hơn
+    }
+}
+```
+
+> **Bảo mật**: `APP_PASSWORD` khóa toàn bộ API (ai không có mật khẩu chỉ thấy trang nhập khẩu). Cookie phiên sống 30 ngày. Nếu chỉ dùng nội bộ qua VPN/WireGuard thì vẫn nên đặt để chặn scan bừa.
+
+### Deploy bằng Docker Compose
+
+Trên máy deploy, tạo file cấu hình và khởi động:
+
+```sh
+cp .env.example .env
+# Điền MINIO_* và APP_PASSWORD trong .env
+docker compose up -d --build
+```
+
+App sẽ chạy ở `http://<server>:8765`. Cache và file cấu hình được giữ trong
+volume `logviewer-data` khi container được build hoặc tạo lại. Đổi cổng public bằng
+`LOGVIEWER_PORT`, ví dụ `LOGVIEWER_PORT=9001 docker compose up -d`.
+
+Xem log hoặc dừng app:
+
+```sh
+docker compose logs -f logviewer
+docker compose down
+```
+
+### Deploy production bằng Docker Swarm + GitHub Actions
+
+Workflow production chạy khi có push vào nhánh `prod`. Nhánh làm việc dùng
+`feat/...` hoặc `fix/...`, mở PR vào `dev`; sau khi `dev` được merge/promote
+sang `prod`, GitHub Actions sẽ build image theo commit, push lên GHCR và
+deploy stack với tag immutable `sha-<commit>`.
+
+Trên Swarm manager, chuẩn bị một lần:
+
+```sh
+sudo mkdir -p /opt/logviewer/data
+sudo docker swarm init # chỉ chạy nếu máy chưa là Swarm manager
+```
+
+Tạo GitHub Environment `production` và các secrets sau:
+
+| Secret | Nội dung |
+|---|---|
+| `DEPLOY_HOST` | Host/IP của Swarm manager |
+| `DEPLOY_USER` | User SSH có quyền dùng Docker |
+| `DEPLOY_SSH_KEY` | Private key deploy |
+| `DEPLOY_KNOWN_HOSTS` | Kết quả `ssh-keyscan -H <host>` |
+| `TAILSCALE_AUTHKEY` | Auth key để GitHub Actions vào tailnet |
+| `GHCR_USERNAME` | User GitHub/PAT owner package |
+| `GHCR_TOKEN` | PAT có quyền đọc package GHCR trên VPS |
+
+GitHub Actions không lưu, upload hoặc ghi đè `.env`. Hãy tạo file cố định trên
+VPS tại `/opt/logviewer/data/.env` trước lần deploy đầu tiên:
+
+```env
+HOST=0.0.0.0
+PORT=8765
+CACHE_DIR=/data/log-cache
+APP_PASSWORD=doi-mat-khau-nay
+MINIO_CONSOLE_URL=https://minio.example.com
+MINIO_USERNAME=...
+MINIO_PASSWORD=...
+MINIO_BANK_TRANSACTION_BUCKET=...
+AUTO_CLEAN_DAYS=14
+KEEP_ARCHIVES=false
+```
+
+Phân quyền file cấu hình:
+
+```sh
+sudo mkdir -p /opt/logviewer/data
+sudo chmod 700 /opt/logviewer/data
+sudo chmod 600 /opt/logviewer/data/.env
+```
+
+Stack dùng bind mount `/opt/logviewer/data:/data`, nên cache, `.env` và config
+được giữ nguyên qua mọi lần deploy/rollback trên VPS. Service chỉ chạy một
+replica trên manager vì cache hiện là dữ liệu local; log container được Docker
+rotate ở mức 10 MB/file, giữ 5 file. Healthcheck dùng `/healthz`, còn
+`APP_PASSWORD` vẫn bảo vệ toàn bộ API nghiệp vụ.
+
+Stack Swarm truyền các biến từ file `.env` cố định trên VPS vào container. Khi
+deploy bằng workflow, VPS tự pull image từ GHCR rồi Docker Compose plugin đọc
+`/opt/logviewer/data/.env` để render stack trước khi đưa vào Swarm; vì vậy máy
+manager cần có lệnh `docker compose` (không chỉ `docker stack`). Nếu dùng
+Tailscale, đặt `DEPLOY_HOST` là IP Tailscale của Swarm manager và cho phép SSH
+qua tailnet; workflow sẽ kết nối Tailscale trước lệnh SSH/SCP đầu tiên.
+Production build hiện target `linux/amd64` để phù hợp với Intel M720q và tránh
+chi phí emulation ARM trong GitHub Actions.
+
+Không cần chạy lệnh deploy thủ công; chỉ cần merge code từ `dev` vào `prod`.
+
+### 4. Hiệu năng với log lớn (đã tối ưu sẵn)
+
+- Trình đọc **virtualized + phân đoạn**: trình duyệt chỉ render ~300 dòng đang nhìn; session lớn chia thành đoạn 300.000 dòng, cuộn tới đáy tự nạp đoạn kế — chiều cao cuộn luôn dưới giới hạn của mọi trình duyệt (Firefox/Safari chỉ chịu ~17M px).
+- **Tìm kiếm** quét ~300MB/1 triệu dòng bằng thuật toán không cấp phát từng dòng, trả về tối đa 20.000 kết quả dạng gọn — server ăn ít RAM, không nghẽn GC.
+- Index theo block 64KB: đọc dòng bất kỳ là seek + quét cục bộ, không load nguyên file vào RAM.
+- Cache trên đĩa, giới hạn `MemoryMax=1G` trong systemd đề phòng.
+
+Số liệu đo thực tế (Mac M1, **1.000.000 dòng / 210MB text / 17MB nén**):
+
+| Thao tác | Kết quả |
+|---|---|
+| Giải nén + index | **0.39s** |
+| Đọc 50 dòng tại vị trí bất kỳ | ~1.3ms |
+| Tìm từ khóa quét hết 1 triệu dòng | **0.12–0.2s** |
+| Tìm theo level (55.556 khớp, trả 20.000) | 0.21s |
+| RAM server (sau index + nhiều lần search) | 60–105 MB |
+| DOM trình duyệt khi cuộn 1 triệu dòng | ~300 dòng (không tăng) |
+
+---
+
 ## Build từ nguồn
 
 Yêu cầu: Go >= 1.22 (`brew install go`).
 
 ```sh
-./build.sh       # build dist/ cho macOS arm64 + amd64 và Windows amd64
+./build.sh       # build dist/ cho macOS arm64 + amd64, Windows/Linux và tạo LogViewer.app
+./build.sh mac-app  # chỉ build/tạo dist/LogViewer.app để ghim vào Dock
 go test ./...    # chạy unit test
 go vet ./...     # kiểm tra tĩnh
 ```
