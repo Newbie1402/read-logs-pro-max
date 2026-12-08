@@ -2,6 +2,7 @@
 package server
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -183,6 +184,7 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("GET /api/session/{id}/info", a.handleSessionInfo)
 	mux.HandleFunc("GET /api/session/{id}/entries", a.handleEntries)
 	mux.HandleFunc("GET /api/session/{id}/search", a.handleSearch)
+	mux.HandleFunc("GET /api/session/{id}/export", a.handleExport)
 	mux.HandleFunc("DELETE /api/session/{id}", a.handleCloseSession)
 	mux.HandleFunc("GET /api/cache", a.handleCacheStats)
 	mux.HandleFunc("POST /api/cache/delete", a.handleCacheDelete)
@@ -686,6 +688,24 @@ func (a *App) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"matches": matches, "total": total, "truncated": truncated})
+}
+
+func (a *App) handleExport(w http.ResponseWriter, r *http.Request) {
+	s := a.getSession(r.PathValue("id"))
+	if s == nil {
+		fail(w, 404, fmt.Errorf("session không tồn tại hoặc đã hết hạn"))
+		return
+	}
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Disposition", `attachment; filename="log-filtered.txt.gz"`)
+	gz := gzip.NewWriter(w)
+	count, err := s.ExportSearch(gz, r.URL.Query().Get("q"), r.URL.Query().Get("level"), r.Context())
+	if closeErr := gz.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		log.Printf("export search failed after %d entries: %v", count, err)
+	}
 }
 
 func (a *App) handleCloseSession(w http.ResponseWriter, r *http.Request) {

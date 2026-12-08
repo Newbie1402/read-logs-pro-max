@@ -262,23 +262,40 @@ func Search(ix *FileIndex, q, level string, cb func(local int64, e Entry) bool) 
 type searchQuery struct {
 	include       []string
 	exclude       []string
+	alternatives  []*searchQuery
 	level         string
+	levels        []string
 	thread        string
 	logger        string
 	excludeLevels []string
 }
 
-// parseSearchQuery hỗ trợ cụm từ trong dấu ngoặc kép, điều kiện theo header
-// và từ khóa loại trừ. Các điều kiện có cú pháp được kết hợp theo AND.
+// parseSearchQuery hỗ trợ cụm từ trong dấu ngoặc kép, điều kiện theo header,
+// AND/OR và từ khóa loại trừ.
 func parseSearchQuery(q, level string) searchQuery {
-	query := searchQuery{level: strings.ToUpper(strings.TrimSpace(level))}
-	if query.level == "ALL" {
-		query.level = ""
+	query := searchQuery{}
+	for _, value := range strings.Split(strings.ToUpper(strings.TrimSpace(level)), ",") {
+		value = strings.TrimSpace(value)
+		if value == "" || value == "ALL" {
+			continue
+		}
+		if strings.HasPrefix(value, "-") && len(value) > 1 {
+			query.excludeLevels = append(query.excludeLevels, value[1:])
+		} else {
+			query.levels = append(query.levels, value)
+		}
 	}
 	tokens := splitSearchTokens(q)
+	if groups := splitSearchOR(tokens); len(groups) > 1 {
+		for _, group := range groups {
+			branch := parseSearchQuery(strings.Join(group, " "), level)
+			query.alternatives = append(query.alternatives, &branch)
+		}
+		return query
+	}
 	structured := false
 	for _, token := range tokens {
-		if strings.HasPrefix(token, "-") || strings.ContainsRune(token, ':') || strings.ContainsRune(q, '"') || strings.ContainsRune(q, '\'') {
+		if strings.EqualFold(token, "AND") || strings.HasPrefix(token, "-") || strings.ContainsRune(token, ':') || strings.ContainsRune(q, '"') || strings.ContainsRune(q, '\'') {
 			structured = true
 			break
 		}
@@ -292,7 +309,7 @@ func parseSearchQuery(q, level string) searchQuery {
 		return query
 	}
 	for _, token := range tokens {
-		if token == "" || token == "+" {
+		if token == "" || token == "+" || strings.EqualFold(token, "AND") {
 			continue
 		}
 		negative := strings.HasPrefix(token, "-") && len(token) > 1
@@ -309,7 +326,7 @@ func parseSearchQuery(q, level string) searchQuery {
 				if negative {
 					query.excludeLevels = append(query.excludeLevels, strings.ToUpper(value))
 				} else {
-					query.level = strings.ToUpper(value)
+					query.levels = []string{strings.ToUpper(value)}
 				}
 				continue
 			case "thread", "th":
@@ -331,6 +348,26 @@ func parseSearchQuery(q, level string) searchQuery {
 		}
 	}
 	return query
+}
+
+func splitSearchOR(tokens []string) [][]string {
+	var groups [][]string
+	var current []string
+	for _, token := range tokens {
+		if strings.EqualFold(token, "OR") {
+			if len(current) == 0 {
+				return nil
+			}
+			groups = append(groups, current)
+			current = nil
+			continue
+		}
+		current = append(current, token)
+	}
+	if len(groups) == 0 || len(current) == 0 {
+		return nil
+	}
+	return append(groups, current)
 }
 
 func splitSearchTokens(q string) []string {
@@ -381,9 +418,26 @@ func (q searchQuery) matches(lines []string) bool {
 	if len(lines) == 0 {
 		return false
 	}
-	_, level, _, thread, logger, _, ok := ParseHeader(lines[0])
-	if q.level != "" && q.level != "ALL" && (!ok || level != q.level) {
+	if len(q.alternatives) > 0 {
+		for _, alternative := range q.alternatives {
+			if alternative.matches(lines) {
+				return true
+			}
+		}
 		return false
+	}
+	_, level, _, thread, logger, _, ok := ParseHeader(lines[0])
+	if len(q.levels) > 0 {
+		levelMatch := false
+		for _, wanted := range q.levels {
+			if ok && level == wanted {
+				levelMatch = true
+				break
+			}
+		}
+		if !levelMatch {
+			return false
+		}
 	}
 	for _, excluded := range q.excludeLevels {
 		if ok && level == excluded {
@@ -649,4 +703,37 @@ func (s *Session) Search(q, level string, maxResult int, ctx context.Context) (m
 	}
 	truncated = total > int64(maxResult)
 	return
+}
+
+// ExportSearch ghi toàn bộ entry khớp truy vấn ra writer, không giới hạn 20.000 kết quả.
+func (s *Session) ExportSearch(w io.Writer, q, level string, ctx context.Context) (count int64, err error) {
+	query := parseSearchQuery(q, level)
+	for _, ix := range s.Files {
+		er, openErr := openEntryReader(ix, 0)
+		if openErr != nil {
+			return count, openErr
+		}
+		var writeErr error
+		er.scanFrom(func(re rawEntry) bool {
+			select {
+			case <-ctx.Done():
+				writeErr = ctx.Err()
+				return false
+			default:
+			}
+			if !query.matches(re.lines) {
+				return true
+			}
+			if _, writeErr = io.WriteString(w, strings.Join(re.lines, "\n")+"\n"); writeErr != nil {
+				return false
+			}
+			count++
+			return true
+		})
+		er.Close()
+		if writeErr != nil {
+			return count, writeErr
+		}
+	}
+	return count, nil
 }

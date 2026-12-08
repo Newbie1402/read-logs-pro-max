@@ -8,6 +8,8 @@
 	<string>LogViewer</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.enviet.logviewer</string>
+	<key>CFBundleIconFile</key>
+	<string>LogViewer.icns</string>
 	<key>CFBundleName</key>
 	<string>Log Viewer</string>
 	<key>CFBundlePackageType</key>

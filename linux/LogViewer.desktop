@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Log Viewer
+Comment=Đọc và tra cứu log từ MinIO
+Exec=LogViewer
+Icon=LogViewer
+Terminal=false
+Categories=Development;Utility;

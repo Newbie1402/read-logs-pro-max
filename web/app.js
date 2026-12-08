@@ -746,7 +746,7 @@ async function openSession(id) {
   S.q = '';
   $('search').value = '';
   $('jump-status').textContent = '';
-  document.querySelectorAll('#level-chips button').forEach((b) => b.classList.toggle('on', b.dataset.level === ''));
+  updateLevelChips('');
   $('viewer').classList.remove('hidden');
   $('picker').classList.add('hidden');
   $('filter-bar').classList.add('hidden');
@@ -878,6 +878,39 @@ async function doSearch() {
   }
 }
 
+function exportFilteredLogs() {
+  if (S.mode !== 'filter' || !S.session) return;
+  const params = new URLSearchParams({ q: $('search').value.trim(), level: S.level });
+  window.location.href = `/api/session/${encodeURIComponent(S.session.id)}/export?${params}`;
+}
+
+function addAdvancedRow(value = '', join = 'AND') {
+  const row = document.createElement('div');
+  row.className = 'advanced-row';
+  row.innerHTML = `<input class="advanced-value" placeholder="Từ khóa hoặc cụm từ…" value="${esc(value)}" spellcheck="false">
+    <select class="advanced-join" aria-label="Toán tử"><option>AND</option><option>OR</option></select>
+    <button class="remove-condition" title="Xóa điều kiện" aria-label="Xóa điều kiện">×</button>`;
+  row.querySelector('.advanced-join').value = join;
+  row.querySelector('.remove-condition').addEventListener('click', () => {
+    if (document.querySelectorAll('.advanced-row').length > 1) row.remove();
+    else row.querySelector('.advanced-value').value = '';
+  });
+  $('advanced-rows').appendChild(row);
+}
+
+function applyAdvancedSearch() {
+  const rows = [...document.querySelectorAll('.advanced-row')];
+  const parts = rows.map((row, i) => {
+    const value = row.querySelector('.advanced-value').value.trim();
+    if (!value) return '';
+    const quoted = JSON.stringify(value);
+    return i === 0 ? quoted : `${row.querySelector('.advanced-join').value} ${quoted}`;
+  }).filter(Boolean);
+  if (!parts.length) return;
+  $('search').value = parts.join(' ');
+  doSearch();
+}
+
 function clearFilter() {
   S.mode = 'all';
   $('viewport').classList.remove('is-filter');
@@ -885,19 +918,38 @@ function clearFilter() {
   S.level = '';
   S.q = '';
   S.segStart = 0;
-  document.querySelectorAll('#level-chips button').forEach((b) => b.classList.toggle('on', b.dataset.level === ''));
+  updateLevelChips('');
   $('filter-bar').classList.add('hidden');
   $('search').value = '';
   $('jump-status').textContent = '';
   resetViewData();
 }
 
+function updateLevelChips(value) {
+  const active = new Set(value.split(',').filter(Boolean));
+  document.querySelectorAll('#level-chips button').forEach((b) => {
+    const level = b.dataset.level;
+    b.classList.toggle('on', level === '' ? active.size === 0 : active.has(level));
+    b.classList.toggle('excluded', level !== '' && active.has('-' + level));
+  });
+}
+
+function toggleLevel(level, exclude) {
+  const values = new Set(S.level.split(',').filter(Boolean));
+  const wasSelected = values.has(level);
+  values.delete(level);
+  values.delete('-' + level);
+  if (exclude) values.add('-' + level);
+  else if (!wasSelected) values.add(level);
+  S.level = [...values].join(',');
+}
+
 function searchHighlightTerm(query) {
   const tokens = query.match(/"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|\S+/g) || [];
-  const structured = tokens.some((token) => token.startsWith('-') || /^(level|lv|thread|th|logger|log):/i.test(token));
+  const structured = tokens.some((token) => token.startsWith('-') || /^(AND|OR)$/i.test(token) || /^(level|lv|thread|th|logger|log):/i.test(token));
   if (!structured) return query;
   for (const token of tokens) {
-    if (token.startsWith('-') || /^(level|lv|thread|th|logger|log):/i.test(token)) continue;
+    if (/^(AND|OR)$/i.test(token) || token.startsWith('-') || /^(level|lv|thread|th|logger|log):/i.test(token)) continue;
     return token.replace(/^(["'])(.*)\1$/, '$2');
   }
   return '';
@@ -1136,11 +1188,20 @@ function wire() {
   $('btn-wrap').addEventListener('click', () => { S.wrap = !S.wrap; applyWrap(); });
   $('btn-tz').addEventListener('click', () => { S.localTime = !S.localTime; applyTz(); });
   $('btn-clear-filter').addEventListener('click', clearFilter);
+  $('btn-export-filter').addEventListener('click', exportFilteredLogs);
+  $('btn-advanced').addEventListener('click', () => {
+    $('advanced-filter').classList.toggle('hidden');
+    if (!$('advanced-rows').children.length) addAdvancedRow();
+  });
+  $('btn-add-condition').addEventListener('click', () => addAdvancedRow());
+  $('btn-apply-advanced').addEventListener('click', applyAdvancedSearch);
+  $('btn-close-advanced').addEventListener('click', () => $('advanced-filter').classList.add('hidden'));
   $('search').addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
   document.querySelectorAll('#level-chips button').forEach((b) => {
-    b.addEventListener('click', () => {
-      S.level = b.dataset.level;
-      document.querySelectorAll('#level-chips button').forEach((x) => x.classList.toggle('on', x === b));
+    b.addEventListener('click', (e) => {
+      if (!b.dataset.level) S.level = '';
+      else toggleLevel(b.dataset.level, e.shiftKey);
+      updateLevelChips(S.level);
       if (!S.session) return;
       if (!S.level && !$('search').value.trim()) { clearFilter(); return; }
       doSearch();

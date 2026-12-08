@@ -157,6 +157,18 @@ header {
   flex-wrap: wrap;
 }
 #search { width: min(360px, 32vw); min-width: 220px; font-family: var(--mono); font-size: 12px; background: #0d1319; }
+.advanced-filter {}
+.toolbar > #btn-advanced { white-space: nowrap; }
+#advanced-filter { padding: 10px 14px; background: var(--bg2); border-bottom: 1px solid var(--border); }
+.advanced-head { display: flex; align-items: baseline; gap: 12px; color: var(--text); font-size: 12px; }
+.advanced-head span { color: var(--faint); font: 11px var(--mono); }
+.advanced-row { display: flex; align-items: center; gap: 7px; margin-top: 8px; max-width: 760px; }
+.advanced-row input { flex: 1; min-width: 180px; font: 12px var(--mono); }
+.advanced-row select { width: 76px; font: 12px var(--mono); }
+.advanced-row:first-child select { display: none; }
+.advanced-row .remove-condition { color: var(--err); padding-inline: 8px; }
+.advanced-actions { display: flex; gap: 7px; margin-top: 9px; }
+.advanced-actions .primary { border-color: var(--accent); color: var(--accent-ink); }
 .chips { display: flex; gap: 3px; }
 .chips button { padding: 6px 10px; font-size: 11px; font-family: var(--mono); border-radius: 7px; }
 .chips button::before {
@@ -171,6 +183,7 @@ header {
 .chips button[data-level="INFO"]::before { background: var(--info); }
 .chips button[data-level="DEBUG"]::before { background: var(--debug); }
 .chips button.on { border-color: var(--accent); }
+.chips button.excluded { border-color: var(--err); color: var(--err); text-decoration: line-through; }
 .jumpl { font-size: 12px; color: var(--dim); gap: 5px; }
 .jumpl input { width: 68px; font-family: var(--mono); font-size: 12px; }
 
