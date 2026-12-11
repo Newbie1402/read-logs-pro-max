@@ -75,6 +75,13 @@
     <button id="btn-load" class="accent" disabled>Tải &amp; mở logs</button>
     <input type="file" id="file-input" class="hidden">
   </div>
+  <div class="row wrap live-row">
+    <b>Realtime (Dozzle)</b>
+    <label>Container <select id="live-ct"><option value="">— bấm Quét —</option></select></label>
+    <button id="btn-live-scan" title="Lấy danh sách container bạn được phép xem trên Dozzle">Quét container</button>
+    <label>Lấy lùi <input id="live-min" type="number" min="1" max="1440" value="90" style="width:70px"> phút</label>
+    <button id="btn-live" class="accent" title="Kéo log trực tiếp từ Dozzle — dùng khi log MinIO chưa có (chậm ~1 tiếng)">Xem realtime</button>
+  </div>
   <div id="scan-summary" class="muted">Chọn khoảng thời gian (hoặc bấm nút nhanh) rồi bấm <b>Quét</b> để xem có bao nhiêu file log.</div>
   <div id="progress" class="hidden">
     <div class="pbar"><div id="pbar-fill"></div></div>
@@ -103,6 +110,7 @@
     <button id="btn-wrap" title="Bật/tắt tự xuống dòng (Alt+Z / ⌥Z)">Ngắt dòng: <b>BẬT</b></button>
     <button id="btn-tz" title="Đổi giữa giờ máy (UTC+7) và giờ gốc UTC">Giờ máy</button>
     <button id="btn-end" title="Nhảy tới dòng cuối">Về cuối</button>
+    <button id="btn-follow" class="hidden" title="Tự kéo theo log mới nhất — cuộn lên để tạm dừng, cuộn xuống đáy hoặc bấm để tiếp">⏸ Tự kéo</button>
     <label class="jumpl">Đến dòng <input id="jump-line" type="number" min="1" placeholder="#"></label>
     <span id="jump-status" class="jump-status" aria-live="polite"></span>
     <span class="spacer"></span>
@@ -203,6 +211,16 @@
       <button id="st-buckets-btn" title="Đăng nhập và lấy danh sách bucket từ MinIO">Lấy danh sách</button>
     </div>
     <div class="row"><button id="st-test">Kiểm tra kết nối &amp; đăng nhập</button><span id="st-msg" class="msg"></span></div>
+    <h3>Dozzle (log realtime)</h3>
+    <label>URL Dozzle
+      <input id="st-dz-url" placeholder="https://dozzle.example.com" spellcheck="false">
+    </label>
+    <label>Tên đăng nhập Dozzle <span class="opt">(trống nếu Dozzle không khóa)</span>
+      <input id="st-dz-user" autocomplete="off" spellcheck="false">
+    </label>
+    <label>Mật khẩu Dozzle
+      <input id="st-dz-pass" type="password" placeholder="(giữ nguyên nếu không đổi)" autocomplete="new-password">
+    </label>
     <h3>Bộ nhớ cache</h3>
     <div class="fieldrow">
       <label class="grow">Thư mục cache

@@ -433,3 +433,4 @@ body.col-drag { cursor: col-resize; user-select: none; }
   .jumpl { margin-left: auto; }
   #filter-bar { flex-wrap: wrap; }
 }
+.live-row { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }

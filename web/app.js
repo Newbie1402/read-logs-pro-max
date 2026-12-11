@@ -256,6 +256,12 @@ function render() {
     if (!blk.filled) fillBlock(i, blk);
   }
   handlePendingJump();
+  // live + đang bám đáy: giữ dòng cuối luôn trong tầm nhìn khi block được đo lại/nối thêm
+  if (following() && !S.pendingJump) {
+    const vp = $('viewport');
+    const bottom = vp.scrollHeight - vp.clientHeight;
+    if (vp.scrollTop < bottom - 1) vp.scrollTop = bottom;
+  }
 }
 
 function selectEntry(el, announce = true) {
@@ -277,7 +283,7 @@ function fillBlock(i, blk) {
   // chế độ all: cần đủ entries trong map
   if (S.mode === 'all') {
     for (let k = from; k < from + count; k++) {
-      if (!S.entries.has(k)) { fetchWindow(i); return; }
+      if (!S.entries.has(k)) { fetchWindow(i, k); return; }
     }
   }
   const frag = document.createDocumentFragment();
@@ -310,10 +316,12 @@ function measure(blk, i) {
   }
 }
 
-function fetchWindow(i) {
+// tải từ entry còn thiếu đầu tiên tới hết block (live chỉ thiếu vài dòng cuối)
+function fetchWindow(i, firstMissing) {
   if (!S.session) return;
-  const from = S.segStart + i * B;
-  const count = Math.min(B, S.session.total - from);
+  const end = Math.min(S.segStart + (i + 1) * B, S.session.total);
+  const from = firstMissing != null ? firstMissing : S.segStart + i * B;
+  const count = end - from;
   if (count <= 0 || S.fetching.has(from)) return;
   S.fetching.add(from);
   api(`/api/session/${S.session.id}/entries?from=${from}&count=${count}`)
@@ -399,6 +407,7 @@ function setSegment(start) {
 }
 
 function gotoPos(pos) {
+  setFollow(false);
   pos = Number(pos);
   if (!Number.isSafeInteger(pos) || pos < 0 || !S.session || pos >= S.session.total) {
     toast('Số dòng không nằm trong log hiện tại', true);
@@ -725,6 +734,10 @@ function applyTz() {
 function updateSessInfo() {
   const s = S.session;
   if (!s) { $('sess-info').textContent = ''; return; }
+  if (s.live) {
+    $('sess-info').textContent = `🔴 LIVE · ${s.live.container} · ${s.live.status} · ${s.total.toLocaleString('vi-VN')} dòng (${fmtBytes(s.totalBytes)})`;
+    return;
+  }
   const dates = [...new Set((s.files || []).map((f) => f.date))].filter((d) => d !== 'imported');
   const seg = (S.mode === 'all' && s.total > SEG)
     ? ` · đang xem ${ (S.segStart + 1).toLocaleString('vi-VN') }–${ Math.min(S.segStart + SEG, s.total).toLocaleString('vi-VN') }`
@@ -753,9 +766,127 @@ async function openSession(id) {
   updateSessInfo();
   resetViewData();
   location.hash = 'session=' + id;
+  clearInterval(S.liveTimer);
+  $('btn-follow').classList.toggle('hidden', !info.live);
+  if (info.live) S.liveTimer = setInterval(livePoll, 2000);
+  setFollow(!!info.live);
+}
+
+function gotoEnd() {
+  if (S.session && S.session.live) {
+    if (S.mode === 'all' && S.session.total - S.segStart > SEG) setSegment(Math.floor((S.session.total - 1) / SEG) * SEG);
+    setFollow(true);
+    return;
+  }
+  const last = total() - 1;
+  if (last >= 0) gotoPos(last);
+}
+
+// ---------- tự kéo theo log mới (như Dozzle) ----------
+function following() { return S.follow && S.session && S.session.live; }
+
+function setFollow(on) {
+  S.follow = on;
+  const b = $('btn-follow');
+  b.classList.toggle('on', on);
+  b.textContent = on ? '▶ Đang tự kéo' : '⏸ Tạm dừng — bấm để tự kéo';
+  if (on) scheduleRender();
+}
+
+// ---------- realtime (Dozzle) ----------
+async function startLive() {
+  const btn = $('btn-live');
+  btn.disabled = true;
+  try {
+    const r = await api('/api/live/start', {
+      method: 'POST',
+      body: JSON.stringify({ container: $('live-ct').value, minutes: Number($('live-min').value) || 90 }),
+    });
+    await openSession(r.sessionId);
+  } catch (err) {
+    toast('Không mở được log realtime: ' + err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function loadLiveContainers(quiet) {
+  const sel = $('live-ct');
+  const btn = $('btn-live-scan');
+  btn.disabled = true;
+  try {
+    const r = await api('/api/live/containers');
+    const keep = sel.value || r.current;
+    sel.innerHTML = r.containers.length
+      ? r.containers.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join('')
+      : '<option value="">(không có container nào đang chạy)</option>';
+    if (r.containers.includes(keep)) sel.value = keep;
+    if (!quiet) toast(`Tìm thấy ${r.containers.length} container`);
+  } catch (err) {
+    if (!quiet) toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// hỏi server mỗi 2s: file live lớn thêm → nối dòng mới vào view (và chạy lại bộ lọc nếu đang lọc)
+async function livePoll() {
+  if (!S.session || !S.session.live || S.livePolling) return;
+  S.livePolling = true;
+  try {
+    const info = await api(`/api/session/${S.session.id}/info`);
+    if (!S.session || info.id !== S.session.id) return;
+    const oldTotal = S.session.total;
+    const oldN = nBlocks();
+    S.session = info;
+    updateSessInfo();
+    if (info.total === oldTotal) return;
+    if (S.mode === 'filter') {
+      // chỉ tìm phần mới (từ dòng cuối cũ — có thể chưa ghi xong) rồi nối vào kết quả đang có
+      const q = $('search').value.trim();
+      const from = Math.max(0, oldTotal - 1);
+      const list = S.filterEntries;
+      const r = await api(`/api/session/${info.id}/search?q=${encodeURIComponent(q)}&level=${encodeURIComponent(S.level)}&max=100000&from=${from}`);
+      if (S.mode !== 'filter' || S.filterEntries !== list) return; // người dùng đã tìm cái khác
+      let keep = list.length;
+      while (keep > 0 && list[keep - 1].i >= from) keep--;
+      if (keep < list.length) {
+        const lastBlk = S.blocks.get(Math.floor(keep / B));
+        if (lastBlk) lastBlk.filled = false;
+      }
+      list.length = keep;
+      for (const e of r.matches) list.push(e);
+      S.filterLabel = filterLabel({ total: keep + r.total, truncated: r.truncated }, q, S.level);
+      $('filter-text').textContent = S.filterLabel;
+    } else {
+      S.entries.delete(oldTotal - 1); // dòng cuối cũ có thể chưa ghi xong (stack trace)
+      if (following() && info.total - S.segStart > SEG) { setSegment(Math.floor((info.total - 1) / SEG) * SEG); return; }
+    }
+    for (let i = S.heights.length; i < nBlocks(); i++) S.heights[i] = estimateBlockH();
+    const lastBlk = S.blocks.get(Math.max(0, oldN - 1));
+    if (lastBlk) lastBlk.filled = false;
+    S.offsetsDirty = true;
+    scheduleRender();
+  } catch (err) {
+    clearInterval(S.liveTimer);
+    toast('Mất kết nối log realtime: ' + err.message, true);
+  } finally {
+    S.livePolling = false;
+  }
+}
+
+function filterLabel(r, q, level) {
+  return `${r.total.toLocaleString('vi-VN')} kết quả` +
+    (q ? ` cho "${q}"` : '') + (level ? ` · level=${level}` : '') +
+    (r.truncated ? ' — chỉ hiển thị phần đầu (thu hẹp tìm kiếm để xem đủ)' : '');
 }
 
 function backToPicker() {
+  clearInterval(S.liveTimer);
+  if (S.session && S.session.live) {
+    api(`/api/session/${S.session.id}`, { method: 'DELETE' }).catch(() => {});
+    S.session = null;
+  }
   $('viewer').classList.add('hidden');
   $('picker').classList.remove('hidden');
   location.hash = '';
@@ -860,15 +991,13 @@ async function doSearch() {
   fb.classList.remove('hidden');
   $('filter-text').textContent = 'Đang tìm…';
   try {
-    const r = await api(`/api/session/${S.session.id}/search?q=${encodeURIComponent(q)}&level=${encodeURIComponent(level)}&max=20000`);
+    const max = S.session.live ? 100000 : 20000;
+    const r = await api(`/api/session/${S.session.id}/search?q=${encodeURIComponent(q)}&level=${encodeURIComponent(level)}&max=${max}`);
     S.mode = 'filter';
     $('viewport').classList.add('is-filter');
     S.filterEntries = r.matches;
     S.q = searchHighlightTerm(q);
-    S.filterLabel =
-      `${r.total.toLocaleString('vi-VN')} kết quả` +
-      (q ? ` cho "${q}"` : '') + (level ? ` · level=${level}` : '') +
-      (r.truncated ? ' — chỉ hiển thị 20.000 dòng đầu (thu hẹp tìm kiếm để xem đủ)' : '');
+    S.filterLabel = filterLabel(r, q, level);
     $('filter-text').textContent = S.filterLabel;
     $('jump-status').textContent = '';
     resetViewData();
@@ -1003,6 +1132,9 @@ async function openSettings() {
   $('st-cachedir').value = S.cfg.cacheDir || '';
   $('st-keep').checked = !!S.cfg.keepArchives;
   $('st-cleandays').value = S.cfg.autoCleanDays != null ? S.cfg.autoCleanDays : 14;
+  $('st-dz-url').value = S.cfg.dozzleUrl || '';
+  $('st-dz-user').value = S.cfg.dozzleUser || '';
+  $('st-dz-pass').value = '';
   $('st-msg').textContent = '';
   $('st-envpath').textContent = 'File cấu hình: ' + (S.cfg.envPath || '.env');
   $('modal-settings').classList.remove('hidden');
@@ -1031,6 +1163,9 @@ async function saveSettings() {
         cacheDir: $('st-cachedir').value.trim(),
         keepArchives: $('st-keep').checked ? 'true' : 'false',
         autoCleanDays: $('st-cleandays').value.trim() || '0',
+        dozzleUrl: $('st-dz-url').value.trim(),
+        dozzleUser: $('st-dz-user').value.trim(),
+        dozzlePass: $('st-dz-pass').value.trim(),
       }),
     });
     msg.className = 'msg ok';
@@ -1038,6 +1173,7 @@ async function saveSettings() {
     const st = await api('/api/state');
     S.cfg = st.config;
     updateBucketBadge();
+    if (S.cfg.dozzleUrl) loadLiveContainers(true);
     setTimeout(() => { $('modal-settings').classList.add('hidden'); }, 700);
   } catch (err) {
     msg.textContent = err.message;
@@ -1183,10 +1319,9 @@ function wire() {
 
   // viewer toolbar
   $('btn-back').addEventListener('click', backToPicker);
-  $('btn-end').addEventListener('click', () => {
-    const last = total() - 1;
-    if (last >= 0) gotoPos(last);
-  });
+  $('btn-end').addEventListener('click', gotoEnd);
+  $('btn-live').addEventListener('click', startLive);
+  $('btn-live-scan').addEventListener('click', () => loadLiveContainers(false));
   $('btn-wrap').addEventListener('click', () => { S.wrap = !S.wrap; applyWrap(); });
   $('btn-tz').addEventListener('click', () => { S.localTime = !S.localTime; applyTz(); });
   $('btn-clear-filter').addEventListener('click', clearFilter);
@@ -1212,7 +1347,19 @@ function wire() {
 
   // viewport
   const vp = $('viewport');
-  vp.addEventListener('scroll', () => { syncLogHead(); scheduleRender(); checkSegSwitch(); });
+  vp.addEventListener('scroll', () => {
+    syncLogHead(); scheduleRender(); checkSegSwitch();
+    // người dùng tự cuộn về đáy → bật lại tự kéo
+    if (S.session && S.session.live && !S.follow && vp.scrollHeight - vp.scrollTop - vp.clientHeight <= 4) setFollow(true);
+  });
+  // chỉ thao tác cuộn LÊN của người dùng mới dừng tự kéo (cuộn do code không tính)
+  vp.addEventListener('wheel', (e) => { if (e.deltaY < 0 && S.follow) setFollow(false); }, { passive: true });
+  vp.addEventListener('touchmove', () => { if (S.follow) setFollow(false); }, { passive: true });
+  vp.addEventListener('pointerdown', (e) => { if (e.target === vp && S.follow) setFollow(false); }); // kéo thanh cuộn
+  vp.addEventListener('keydown', (e) => {
+    if (S.follow && ['ArrowUp', 'PageUp', 'Home'].includes(e.key)) setFollow(false);
+  });
+  $('btn-follow').addEventListener('click', () => gotoEnd());
   window.addEventListener('resize', scheduleRender);
   vp.addEventListener('mouseover', (e) => {
     const ch = e.target.closest && e.target.closest('.jch');
@@ -1441,6 +1588,7 @@ async function boot() {
     $('su-login').value = S.cfg.loginUrl || '';
     $('su-user').value = S.cfg.username || '';
     $('su-bucket').value = S.cfg.bucket || '';
+    if (S.cfg.dozzleUrl) loadLiveContainers(true); // tự quét sẵn khi mở app
   } catch (err) {
     toast('Không nói chuyện được với server: ' + err.message, true);
   }
