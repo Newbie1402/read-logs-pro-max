@@ -888,7 +888,7 @@ function addAdvancedRow(value = '', join = 'AND') {
   const row = document.createElement('div');
   row.className = 'advanced-row';
   row.innerHTML = `<input class="advanced-value" placeholder="Từ khóa hoặc cụm từ…" value="${esc(value)}" spellcheck="false">
-    <select class="advanced-join" aria-label="Toán tử"><option>AND</option><option>OR</option></select>
+    <select class="advanced-join" aria-label="Toán tử"><option value="AND">AND</option><option value="OR">OR</option><option value="NOT">IS NOT</option></select>
     <button class="remove-condition" title="Xóa điều kiện" aria-label="Xóa điều kiện">×</button>`;
   row.querySelector('.advanced-join').value = join;
   row.querySelector('.remove-condition').addEventListener('click', () => {
@@ -904,7 +904,9 @@ function applyAdvancedSearch() {
     const value = row.querySelector('.advanced-value').value.trim();
     if (!value) return '';
     const quoted = JSON.stringify(value);
-    return i === 0 ? quoted : `${row.querySelector('.advanced-join').value} ${quoted}`;
+    if (i === 0) return quoted;
+    const join = row.querySelector('.advanced-join').value;
+    return join === 'NOT' ? `-${quoted}` : `${join} ${quoted}`; // IS NOT = loại trừ
   }).filter(Boolean);
   if (!parts.length) return;
   $('search').value = parts.join(' ');

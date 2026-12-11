@@ -43,10 +43,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("không tạo được thư mục cache %s: %v", cfg.CacheDir, err)
 	}
-	st.RemoveTmpParts()
-	if n := st.CleanOld(cfg.AutoCleanDays); n > 0 {
-		log.Printf("[cache] tự dọn %d thư mục cũ hơn %d ngày", n, cfg.AutoCleanDays)
-	}
+	go func() { // dọn cache có thể rất lâu với hàng nghìn file — chạy nền
+		st.RemoveTmpParts()
+		if n := st.CleanOld(cfg.AutoCleanDays); n > 0 {
+			log.Printf("[cache] tự dọn %d thư mục cũ hơn %d ngày", n, cfg.AutoCleanDays)
+		}
+	}()
 
 	app, err := server.New(cfg, st, webFS, cfg.AppPassword)
 	if err != nil {

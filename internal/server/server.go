@@ -66,7 +66,7 @@ func New(cfg *config.Config, st *store.Store, webFS embed.FS, authPass string) (
 		jobs:       map[string]*Job{},
 		shutdownCh: make(chan struct{}),
 	}
-	app.reconnect()
+	go app.reconnect() // kết nối MinIO chạy nền, không chặn khởi động
 	go app.gcLoop()
 	return app, nil
 }
@@ -79,20 +79,25 @@ func (a *App) reconnect() {
 // được thì qua MinIO Console). Trả về lỗi để UI hiển thị.
 func (a *App) connect() error {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.client = nil
 	a.mode = ""
-	if !a.cfg.Configured() {
+	cfg := a.cfg
+	configured := cfg.Configured()
+	a.mu.Unlock()
+	if !configured {
 		return fmt.Errorf("chưa cấu hình đủ thông tin MinIO")
 	}
+	// Gọi mạng ngoài lock để UI/handler khác không bị chặn trong lúc chờ.
 	c, mode, endpoint, err := s3x.Connect(
-		a.cfg.ConsoleURL, a.cfg.LoginURL, a.cfg.Username, a.cfg.Password,
-		a.cfg.MinioURL, a.cfg.Bucket,
+		cfg.ConsoleURL, cfg.LoginURL, cfg.Username, cfg.Password,
+		cfg.MinioURL, cfg.Bucket,
 	)
 	if err != nil {
 		log.Printf("[minio] kết nối lỗi: %v", err)
 		return err
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.client = c
 	a.mode = mode
 	if mode == s3x.ModeS3 && endpoint != a.cfg.MinioURL {
