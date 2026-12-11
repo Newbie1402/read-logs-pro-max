@@ -31,7 +31,13 @@ type FileIndex struct {
 }
 
 // BuildIndex quét file 1 lần: đếm entry và ghi các mốc 64KB (RAM ~ vài trăm KB/file lớn).
-func BuildIndex(path string) (*FileIndex, error) {
+func BuildIndex(path string) (*FileIndex, error) { return indexFrom(path, nil) }
+
+// GrowIndex: file chỉ được ghi nối thêm (log live) → quét tiếp từ mốc 64KB cuối của
+// index cũ thay vì đọc lại cả file. Index cũ giữ nguyên cho reader đang dùng.
+func GrowIndex(old *FileIndex) (*FileIndex, error) { return indexFrom(old.Path, old) }
+
+func indexFrom(path string, old *FileIndex) (*FileIndex, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -50,10 +56,17 @@ func BuildIndex(path string) (*FileIndex, error) {
 		ix.Name = path
 	}
 
-	r := bufio.NewReaderSize(f, 1<<20)
 	var off, entry int64
 	nextChunk := int64(chunkSize)
-	empty := true
+	if old != nil && len(old.Chunks) > 0 && st.Size() >= old.Size {
+		last := old.Chunks[len(old.Chunks)-1]
+		if _, err := f.Seek(last.Off, io.SeekStart); err != nil {
+			return nil, err
+		}
+		ix.Chunks = append([]Chunk(nil), old.Chunks[:len(old.Chunks)-1]...)
+		off, entry, nextChunk = last.Off, last.N, last.Off // vòng lặp ghi lại đúng mốc này
+	}
+	r := bufio.NewReaderSize(f, 1<<20)
 	for {
 		line, err := r.ReadString('\n')
 		if lineStart := off; lineStart >= nextChunk {
@@ -63,9 +76,6 @@ func BuildIndex(path string) (*FileIndex, error) {
 			}
 		}
 		off += int64(len(line))
-		if empty && strings.TrimSpace(line) != "" {
-			empty = false
-		}
 		if IsStart(strings.TrimRight(line, "\r\n")) {
 			entry++
 		}
@@ -73,11 +83,7 @@ func BuildIndex(path string) (*FileIndex, error) {
 			break
 		}
 	}
-	if empty {
-		ix.Entries = 0
-	} else {
-		ix.Entries = entry
-	}
+	ix.Entries = entry // file toàn dòng trống → 0 vì IsStart cần timestamp
 	return ix, nil
 }
 
@@ -540,7 +546,14 @@ func foldEq(a, b string) bool {
 // chỉ build Entry khi entry thực sự khớp; Raw để rỗng (kết quả search gọn,
 // nội dung đầy đủ fetch sau qua /entries). ctx cho phép hủy giữa chừng.
 func SearchScan(ix *FileIndex, q, level string, ctx context.Context, cb func(local int64, e Entry) bool) error {
-	er, err := openEntryReader(ix, 0)
+	return SearchScanFrom(ix, 0, q, level, ctx, cb)
+}
+
+// SearchScanFrom chỉ trả các entry có chỉ số >= fromLocal, seek thẳng tới mốc 64KB gần nhất
+// (dùng cho log live: chỉ tìm phần mới nối thêm).
+func SearchScanFrom(ix *FileIndex, fromLocal int64, q, level string, ctx context.Context, cb func(local int64, e Entry) bool) error {
+	seek, local := chunkFor(ix, fromLocal)
+	er, err := openEntryReader(ix, seek)
 	if err != nil {
 		return err
 	}
@@ -549,12 +562,11 @@ func SearchScan(ix *FileIndex, q, level string, ctx context.Context, cb func(loc
 	query := parseSearchQuery(q, level)
 
 	var buf []string // dòng của entry đang mở (tái sử dụng)
-	started := false // entry hiện tại có bắt đầu bằng dòng header hay không
-	local := int64(0)
+	started := false // entry hiện tại có bắt đầu bằng dòng header hay không (dòng dở dang sau seek bị bỏ)
 
 	flush := func() bool {
 		if len(buf) > 0 && started {
-			if query.matches(buf) {
+			if local >= fromLocal && query.matches(buf) {
 				e := buildEntry(buf)
 				if !cb(local, e) {
 					return false
@@ -686,10 +698,18 @@ func (s *Session) Read(from, count int64) []Entry {
 // Dùng SearchScan (quét nhanh không cấp phát cho từng dòng) — Raw rỗng để payload gọn;
 // nội dung đầy đủ của dòng nào cần copy thì fetch riêng qua /entries.
 func (s *Session) Search(q, level string, maxResult int, ctx context.Context) (matches []Entry, total int64, truncated bool, err error) {
+	return s.SearchFrom(0, q, level, maxResult, ctx)
+}
+
+// SearchFrom như Search nhưng chỉ xét entry có chỉ số toàn cục >= from.
+func (s *Session) SearchFrom(from int64, q, level string, maxResult int, ctx context.Context) (matches []Entry, total int64, truncated bool, err error) {
 	matches = []Entry{}
 	for fi, f := range s.Files {
 		base := s.Cut[fi]
-		err = SearchScan(f, q, level, ctx, func(local int64, e Entry) bool {
+		if s.Cut[fi+1] <= from {
+			continue
+		}
+		err = SearchScanFrom(f, max(0, from-base), q, level, ctx, func(local int64, e Entry) bool {
 			total++
 			if int64(len(matches)) < int64(maxResult) {
 				e.Idx = base + local

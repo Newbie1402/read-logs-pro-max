@@ -51,6 +51,7 @@ type App struct {
 	mode         string // "s3" | "console"
 	sessions     map[string]*logs.Session
 	jobs         map[string]*Job
+	lives        map[string]*liveFeed // session ID → luồng Dozzle realtime
 	shutdownCh   chan struct{}
 	shutdownOnce sync.Once
 }
@@ -64,6 +65,7 @@ func New(cfg *config.Config, st *store.Store, webFS embed.FS, authPass string) (
 		cfg: cfg, st: st, webFS: sub, authPass: authPass,
 		sessions:   map[string]*logs.Session{},
 		jobs:       map[string]*Job{},
+		lives:      map[string]*liveFeed{},
 		shutdownCh: make(chan struct{}),
 	}
 	go app.reconnect() // kết nối MinIO chạy nền, không chặn khởi động
@@ -197,6 +199,8 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("POST /api/import-local", a.handleImportLocal)
 	mux.HandleFunc("POST /api/import-upload", a.handleImportUpload)
 	mux.HandleFunc("POST /api/shutdown", a.handleShutdown)
+	mux.HandleFunc("GET /api/live/containers", a.handleLiveContainers)
+	mux.HandleFunc("POST /api/live/start", a.handleLiveStart)
 
 	mux.Handle("GET /", http.FileServerFS(a.webFS))
 	return a.authGate(mux)
@@ -309,6 +313,10 @@ func (a *App) handleState(w http.ResponseWriter, r *http.Request) {
 			"keepArchives":  a.cfg.KeepArchives,
 			"autoCleanDays": a.cfg.AutoCleanDays,
 			"envPath":       a.cfg.EnvPath(),
+			"dozzleUrl":     a.cfg.DozzleURL,
+			"dozzleUser":    a.cfg.DozzleUser,
+			"hasDozzlePass": a.cfg.DozzlePass != "",
+			"dozzleCt":      a.cfg.DozzleCt,
 		},
 	})
 }
@@ -430,6 +438,14 @@ func (a *App) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if v, ok := body["autoCleanDays"]; ok {
 		fields[config.KeyCleanDays] = strings.TrimSpace(v)
+	}
+	for k, key := range map[string]string{"dozzleUrl": config.KeyDozzleURL, "dozzleUser": config.KeyDozzleUser, "dozzleCt": config.KeyDozzleCt} {
+		if v, ok := body[k]; ok {
+			fields[key] = strings.TrimSpace(v)
+		}
+	}
+	if v := strings.TrimSpace(body["dozzlePass"]); v != "" {
+		fields[config.KeyDozzlePass] = v
 	}
 	if len(fields) == 0 {
 		fail(w, 400, fmt.Errorf("không có thay đổi"))
@@ -639,18 +655,24 @@ func (a *App) sessionFromDirs(items []store.SessionDir) (string, error) {
 }
 
 func (a *App) handleSessionInfo(w http.ResponseWriter, r *http.Request) {
-	s := a.getSession(r.PathValue("id"))
+	s, feed := a.refreshLive(r.PathValue("id"))
 	if s == nil {
 		fail(w, 404, fmt.Errorf("session không tồn tại hoặc đã hết hạn — hãy tải lại logs"))
 		return
 	}
-	writeJSON(w, 200, map[string]any{
+	resp := map[string]any{
 		"id":         s.ID,
 		"total":      s.Total,
 		"files":      s.Meta,
 		"fileCount":  len(s.Meta),
 		"totalBytes": s.TotalBytes,
-	})
+	}
+	if feed != nil {
+		feed.mu.Lock()
+		resp["live"] = map[string]string{"container": feed.name, "status": feed.status}
+		feed.mu.Unlock()
+	}
+	writeJSON(w, 200, resp)
 }
 
 func (a *App) handleEntries(w http.ResponseWriter, r *http.Request) {
@@ -687,7 +709,11 @@ func (a *App) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if m, err := strconv.Atoi(r.URL.Query().Get("max")); err == nil && m > 0 && m <= 100000 {
 		max = m
 	}
-	matches, total, truncated, err := s.Search(q, level, max, r.Context())
+	from, _ := strconv.ParseInt(r.URL.Query().Get("from"), 10, 64) // live: chỉ tìm phần mới
+	if from < 0 {
+		from = 0
+	}
+	matches, total, truncated, err := s.SearchFrom(from, q, level, max, r.Context())
 	if err != nil {
 		fail(w, 500, err)
 		return
@@ -714,6 +740,7 @@ func (a *App) handleExport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleCloseSession(w http.ResponseWriter, r *http.Request) {
+	a.stopLive(r.PathValue("id"))
 	a.mu.Lock()
 	delete(a.sessions, r.PathValue("id"))
 	a.mu.Unlock()

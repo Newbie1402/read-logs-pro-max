@@ -12,7 +12,7 @@ import (
 
 // Keys được hỗ trợ trong .env
 const (
-	KeyMinioURL   = "MINIO_URL"   // endpoint S3 API — app tự dò và lưu lại (không cần điền tay)
+	KeyMinioURL   = "MINIO_URL"         // endpoint S3 API — app tự dò và lưu lại (không cần điền tay)
 	KeyConsoleURL = "MINIO_CONSOLE_URL" // URL chính của trang MinIO Console
 	KeyLoginURL   = "MINIO_LOGIN_URL"   // URL trang đăng nhập (tùy chọn, ví dụ .../login)
 	KeyUsername   = "MINIO_USERNAME"    // tên đăng nhập console (chính là access key)
@@ -20,10 +20,14 @@ const (
 	KeyBucket     = "MINIO_BANK_TRANSACTION_BUCKET"
 	KeyCacheDir   = "CACHE_DIR"
 	KeyPort       = "PORT"
-	KeyHost       = "HOST"          // địa chỉ bind: mặc định 127.0.0.1; VPS đặt 0.0.0.0
-	KeyAppPass    = "APP_PASSWORD"  // mật khẩu truy cập web (VPS mode; trống = không khóa)
+	KeyHost       = "HOST"            // địa chỉ bind: mặc định 127.0.0.1; VPS đặt 0.0.0.0
+	KeyAppPass    = "APP_PASSWORD"    // mật khẩu truy cập web (VPS mode; trống = không khóa)
 	KeyKeepArch   = "KEEP_ARCHIVES"   // "true" = giữ file .tar.gz sau khi giải nén
 	KeyCleanDays  = "AUTO_CLEAN_DAYS" // tự xóa cache cũ hơn N ngày (0 = tắt)
+	KeyDozzleURL  = "DOZZLE_URL"      // URL Dozzle để xem log realtime
+	KeyDozzleUser = "DOZZLE_USERNAME"
+	KeyDozzlePass = "DOZZLE_PASSWORD"
+	KeyDozzleCt   = "DOZZLE_CONTAINER" // tên (hoặc một phần tên) container cần stream
 
 	// key cũ (vẫn đọc được để tương thích)
 	KeyAccessKey = "MINIO_ACCESS_KEY"
@@ -43,6 +47,10 @@ type Config struct {
 	AppPassword   string
 	KeepArchives  bool
 	AutoCleanDays int
+	DozzleURL     string
+	DozzleUser    string
+	DozzlePass    string
+	DozzleCt      string
 
 	envPath string
 	mu      sync.Mutex
@@ -76,6 +84,7 @@ func Load() *Config {
 		KeyMinioURL, KeyConsoleURL, KeyLoginURL, KeyUsername, KeyPassword, KeyBucket,
 		KeyAccessKey, KeySecretKey,
 		KeyCacheDir, KeyPort, KeyHost, KeyAppPass, KeyKeepArch, KeyCleanDays,
+		KeyDozzleURL, KeyDozzleUser, KeyDozzlePass, KeyDozzleCt,
 	}
 	for _, k := range keys {
 		vals[k] = os.Getenv(k)
@@ -97,6 +106,10 @@ func Load() *Config {
 	c.AppPassword = strings.TrimSpace(vals[KeyAppPass])
 	c.KeepArchives = strings.EqualFold(strings.TrimSpace(vals[KeyKeepArch]), "true")
 	c.AutoCleanDays = atoiOr(vals[KeyCleanDays], 14)
+	c.DozzleURL = strings.TrimSpace(vals[KeyDozzleURL])
+	c.DozzleUser = strings.TrimSpace(vals[KeyDozzleUser])
+	c.DozzlePass = strings.TrimSpace(vals[KeyDozzlePass])
+	c.DozzleCt = strings.TrimSpace(vals[KeyDozzleCt])
 	if c.CacheDir == "" {
 		c.CacheDir = filepath.Join(baseDir(), "log-cache")
 	}
@@ -151,7 +164,8 @@ func (c *Config) Save(fields map[string]string) error {
 			seen[k] = true
 		}
 	}
-	auxKeys := []string{KeyPort, KeyHost, KeyAppPass, KeyCacheDir, KeyKeepArch, KeyCleanDays}
+	auxKeys := []string{KeyPort, KeyHost, KeyAppPass, KeyCacheDir, KeyKeepArch, KeyCleanDays,
+		KeyDozzleURL, KeyDozzleUser, KeyDozzlePass, KeyDozzleCt}
 	wroteAux := false
 	for _, k := range auxKeys {
 		if v, ok := existing[k]; ok {
@@ -205,6 +219,12 @@ func (c *Config) Apply(fields map[string]string) {
 	if v, ok := fields[KeyCleanDays]; ok && strings.TrimSpace(v) != "" {
 		c.AutoCleanDays = atoiOr(v, c.AutoCleanDays)
 	}
+	c.DozzleURL = get(KeyDozzleURL, c.DozzleURL)
+	c.DozzleUser = get(KeyDozzleUser, c.DozzleUser)
+	if v, ok := fields[KeyDozzlePass]; ok && strings.TrimSpace(v) != "" {
+		c.DozzlePass = strings.TrimSpace(v)
+	}
+	c.DozzleCt = get(KeyDozzleCt, c.DozzleCt)
 }
 
 // Configured: đã có đủ thông tin đăng nhập (URL console/API + user + pass).
