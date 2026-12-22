@@ -1,6 +1,7 @@
 package logs
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -210,5 +211,120 @@ func TestSearchMultipleConditions(t *testing.T) {
 	}
 	if len(hits) != 1 || hits[0] != 1 {
 		t.Fatalf("SearchScan nhiều điều kiện = %v, want [1]", hits)
+	}
+
+	hits = nil
+	err = Search(ix, "", "INFO,ERROR", func(local int64, _ Entry) bool {
+		hits = append(hits, local)
+		return true
+	})
+	if err != nil || len(hits) != 3 {
+		t.Fatalf("multi-level search = %v err=%v, want all 3", hits, err)
+	}
+	hits = nil
+	err = Search(ix, "", "-INFO", func(local int64, _ Entry) bool {
+		hits = append(hits, local)
+		return true
+	})
+	if err != nil || len(hits) != 2 || hits[0] != 1 || hits[1] != 2 {
+		t.Fatalf("excluded-level search = %v err=%v, want [1 2]", hits, err)
+	}
+
+	hits = nil
+	err = Search(ix, `timeout AND worker-2`, "", func(local int64, _ Entry) bool {
+		hits = append(hits, local)
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 2 || hits[0] != 1 || hits[1] != 2 {
+		t.Fatalf("AND search = %v, want [1 2]", hits)
+	}
+
+	orContent := strings.Join([]string{
+		"2026-09-15T14:49:24.108Z  INFO 1 --- [app] [worker-1] c.e.Info : GET /seat/123",
+		"2026-09-15T14:49:25.108Z  INFO 1 --- [app] [worker-1] c.e.Info : GET /issue/456",
+		"2026-09-15T14:49:26.108Z  INFO 1 --- [app] [worker-1] c.e.Info : GET /health",
+	}, "\n") + "\n"
+	orIndex, err := BuildIndex(writeTestFile(t, orContent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits = nil
+	err = Search(orIndex, "/seat OR /issue", "", func(local int64, _ Entry) bool {
+		hits = append(hits, local)
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 2 || hits[0] != 0 || hits[1] != 1 {
+		t.Fatalf("OR search = %v, want [0 1]", hits)
+	}
+
+	var exported bytes.Buffer
+	count, err := orIndexSession(orIndex).ExportSearch(&exported, "/seat OR /issue", "", context.Background())
+	if err != nil || count != 2 || !strings.Contains(exported.String(), "/seat/123") || !strings.Contains(exported.String(), "/issue/456") {
+		t.Fatalf("export search count=%d err=%v body=%q", count, err, exported.String())
+	}
+}
+
+func orIndexSession(ix *FileIndex) *Session {
+	return NewSession("test", []*FileIndex{ix}, []FileMeta{{Name: ix.Name, Entries: ix.Entries}})
+}
+
+// Log live: GrowIndex + SearchScanFrom trên file ghi nối thêm phải khớp hệt quét lại từ đầu.
+func TestGrowIndexAndSearchFromMatchFullScan(t *testing.T) {
+	p := writeTestFile(t, "")
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	ix, err := BuildIndex(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pad := strings.Repeat("x", 300)
+	n := 0
+	for round := 0; round < 6; round++ {
+		for i := 0; i < 700; i++ {
+			lv := "INFO"
+			if n%7 == 0 {
+				lv = "ERROR"
+			}
+			fmt.Fprintf(f, "2026-12-11T08:10:%02d.%03dZ  %s 1 --- [app] [t-%d] c.e.X : msg %d %s\n\tat stack %d\n", n%60, n%1000, lv, n%4, n, pad, n)
+			n++
+		}
+		if ix, err = GrowIndex(ix); err != nil {
+			t.Fatal(err)
+		}
+		full, err := BuildIndex(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ix.Entries != full.Entries || ix.Entries != int64(n) {
+			t.Fatalf("round %d: grow=%d full=%d want=%d", round, ix.Entries, full.Entries, n)
+		}
+		from := int64(n - 700 - 3)
+		var got []int64
+		_ = SearchScanFrom(ix, from, "", "ERROR", context.Background(), func(local int64, e Entry) bool {
+			if !strings.Contains(e.Msg, fmt.Sprintf("msg %d ", local)) {
+				t.Fatalf("local %d has wrong entry %q", local, e.Msg[:20])
+			}
+			got = append(got, local)
+			return true
+		})
+		var want []int64
+		_ = SearchScan(full, "", "ERROR", context.Background(), func(local int64, _ Entry) bool {
+			if local >= from {
+				want = append(want, local)
+			}
+			return true
+		})
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("round %d: from-search %v != full %v", round, got, want)
+		}
 	}
 }

@@ -24,8 +24,10 @@ Một file nhị phân duy nhất ~9 MB, không cần cài đặt gì thêm, RAM
 - Level tô màu: ERROR / WARN / INFO / DEBUG; dòng ERROR có nền gợn đỏ nhẹ.
 - Stack trace / exception được gộp vào đúng dòng log cha.
 - **Kéo giãn từng cột** (thời gian, thread, logger…) — độ rộng được ghi nhớ.
-- **Tìm kiếm nhiều điều kiện** không phân biệt hoa thường + lọc theo level, từ khớp được **tô nổi** ngay trong dòng. Các điều kiện có cú pháp được kết hợp theo AND; hỗ trợ cụm từ trong dấu ngoặc kép, loại trừ bằng `-`, và field `level:`, `thread:`, `logger:`. Ví dụ: `timeout level:ERROR thread:tomcat -health`. Truy vấn văn bản thuần nhiều từ vẫn được giữ như một cụm liên tục để tương thích.
+- **Tìm kiếm nhiều điều kiện** không phân biệt hoa thường + lọc theo level, từ khớp được **tô nổi** ngay trong dòng. Hỗ trợ `AND` ngầm định, `OR`, cụm từ trong dấu ngoặc kép, loại trừ bằng `-`, và field `level:`, `thread:`, `logger:`. Ví dụ: `/seat OR /issue` hoặc `timeout level:ERROR thread:tomcat -health`. Truy vấn văn bản thuần nhiều từ vẫn được giữ như một cụm liên tục để tương thích.
+- Có thể chọn nhiều level cùng lúc (ví dụ `ERROR` + `WARN`); giữ **Shift** khi bấm level để loại trừ level đó.
 - Bấm một kết quả search sẽ mở đúng dòng đó trong log tổng; dòng đích được căn giữa và tô sáng để đọc thêm context trước/sau.
+- Khi đang lọc, bấm **Xuất .txt.gz** để tải toàn bộ kết quả thành file text nén, tiện gửi cho người khác xem.
 - **Nhảy tới dòng #** bất kỳ, nút Về cuối, copy nguyên dòng bằng cách bấm vào số dòng.
 
 ### JSON trong log
@@ -70,7 +72,8 @@ Xem `.env.example` cho đầy đủ các tùy chọn (`PORT`, `CACHE_DIR`, `KEEP
 
 - **macOS**: chạy `./build.sh mac-app` để tạo `dist/LogViewer.app`, sau đó kéo app này vào Dock và bấm để mở nhanh. Nút **Thoát** trong giao diện sẽ dừng server local gọn gàng, không cần quay lại Terminal bấm Ctrl+C.
 - Nếu không cần app bundle: mở Terminal, kéo file `LogViewer-macOS-arm64` (Apple Silicon) hoặc `LogViewer-macOS-amd64` (Intel) vào cửa sổ, Enter.
-- **Windows**: double-click `LogViewer-Windows-amd64.exe`.
+- **Windows**: double-click `LogViewer-Windows-amd64.exe`; bản build có icon nhúng trực tiếp và chạy dạng GUI, không bật console đen.
+- **Linux**: giải nén `LogViewer-linux-amd64.tar.gz` hoặc `LogViewer-linux-arm64.tar.gz`, chạy `./LogViewer`; file `LogViewer.desktop` dùng để tạo shortcut trong menu ứng dụng.
 
 Trình duyệt tự mở tại `http://localhost:8765` (đổi cổng bằng `PORT` trong `.env`).
 
