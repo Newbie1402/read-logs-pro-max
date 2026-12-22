@@ -213,8 +213,51 @@ func (c *ConsoleClient) Test(ctx context.Context) (int, error) {
 
 // listObjectsForPrefix: liệt kê object dưới 1 prefix (recursive) qua console API.
 func (c *ConsoleClient) listObjectsForPrefix(ctx context.Context, prefix string) ([]Object, error) {
-	path := fmt.Sprintf("/api/v1/buckets/%s/objects?prefix=%s&recursive=true",
-		url.PathEscape(c.bucket), url.QueryEscape(prefix))
+	limit, offset := 100, 0
+	seen := make(map[string]bool)
+	var out []Object
+	expand := false
+	for {
+		rows, err := c.listObjectPage(ctx, prefix, limit, offset)
+		if err != nil {
+			return nil, err
+		}
+		if len(rows) == 0 {
+			return out, nil
+		}
+		before := len(seen)
+		for _, m := range rows {
+			name := pickStr(m, "name", "Name", "key", "Key")
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			if pickBool(m, "is_dir", "isDir", "is_prefix", "isPrefix") {
+				continue
+			}
+			out = append(out, Object{
+				Key: name, Date: dateOfKey(name), Hour: parseHour(name),
+				Size: int64(pickF64(m, "size", "Size")),
+			})
+		}
+		if !expand && len(seen) > before {
+			offset += len(rows)
+			continue
+		}
+		// Một số bản Console bỏ qua offset và luôn trả về đầu danh sách.
+		// Tăng limit từ đầu cho tới khi không còn key mới.
+		if expand && len(seen) == before {
+			return out, nil
+		}
+		expand = true
+		offset = 0
+		limit *= 2
+	}
+}
+
+func (c *ConsoleClient) listObjectPage(ctx context.Context, prefix string, limit, offset int) ([]map[string]any, error) {
+	path := fmt.Sprintf("/api/v1/buckets/%s/objects?prefix=%s&recursive=true&limit=%d&offset=%d",
+		url.PathEscape(c.bucket), url.QueryEscape(prefix), limit, offset)
 	resp, err := c.do(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
@@ -237,20 +280,7 @@ func (c *ConsoleClient) listObjectsForPrefix(ctx context.Context, prefix string)
 		}
 		rows = wrapped.Objects
 	}
-	out := make([]Object, 0, len(rows))
-	for _, m := range rows {
-		name := pickStr(m, "name", "Name", "key", "Key")
-		if name == "" || pickBool(m, "is_dir", "isDir", "is_prefix", "isPrefix") {
-			continue
-		}
-		out = append(out, Object{
-			Key:  name,
-			Date: dateOfKey(name),
-			Hour: parseHour(name),
-			Size: int64(pickF64(m, "size", "Size")),
-		})
-	}
-	return out, nil
+	return rows, nil
 }
 
 func (c *ConsoleClient) ListDates(ctx context.Context) ([]string, error) {
