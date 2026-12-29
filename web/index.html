@@ -178,6 +178,7 @@
       <div id="viewport" tabindex="0">
         <div id="spacer"><div id="blocks"></div></div>
       </div>
+      <div id="pane-msg" class="hidden" role="status"></div>
     </div>
     <aside id="json-panel" class="hidden">
       <div class="jp-head">
@@ -190,7 +191,7 @@
         </div>
         <button id="jp-pin" aria-pressed="false" title="Giữ nguyên JSON này khi rê chuột qua đoạn khác">Ghim</button>
         <button id="jp-copy" title="Copy JSON gốc">Copy</button>
-        <button id="jp-close" class="close-x">✕</button>
+        <button id="jp-close" class="close-x" aria-label="Đóng">✕</button>
       </div>
       <div class="find-box" data-find="jp"></div>
       <div id="jp-body"></div>
@@ -198,6 +199,20 @@
     </aside>
   </div>
 </main>
+
+<!-- CẶP REQUEST / RESPONSE CÙNG TRACEID -->
+<div id="modal-trace" class="overlay hidden" role="dialog" aria-labelledby="tr-title">
+  <div class="jmodal-card cmp-card">
+    <div class="jmh">
+      <span class="jp-title" id="tr-title">Cùng traceId</span>
+      <code id="tr-id"></code>
+      <span id="tr-msg" class="muted small" role="status"></span>
+      <span class="spacer"></span>
+      <button class="close-x" data-close="modal-trace" aria-label="Đóng">✕</button>
+    </div>
+    <div id="tr-body"></div>
+  </div>
+</div>
 
 <!-- POPUP JSON -->
 <div id="jmodal" class="overlay hidden">
@@ -211,7 +226,7 @@
         <button data-v="json">JSON</button>
       </div>
       <button id="jm-copy">Copy</button>
-      <button id="jm-close" class="close-x">✕</button>
+      <button id="jm-close" class="close-x" aria-label="Đóng">✕</button>
     </div>
     <div class="find-box" data-find="jm"></div>
     <div id="jm-body"></div>
@@ -239,7 +254,7 @@
 <!-- MODAL CÀI ĐẶT -->
 <div id="modal-settings" class="overlay hidden">
   <div class="card">
-    <div class="row spread"><h2>Cài đặt</h2><button class="close-x" data-close="modal-settings">✕</button></div>
+    <div class="row spread"><h2>Cài đặt</h2><button class="close-x" data-close="modal-settings" aria-label="Đóng">✕</button></div>
     <h3>MinIO Console</h3>
     <label>URL chính (trang MinIO Console)
       <input id="st-url" placeholder="https://minio.uongoc.vn" spellcheck="false">
@@ -288,7 +303,7 @@
 <!-- MODAL CACHE -->
 <div id="modal-cache" class="overlay hidden">
   <div class="card wide">
-    <div class="row spread"><h2>Cache log đã tải</h2><button class="close-x" data-close="modal-cache">✕</button></div>
+    <div class="row spread"><h2>Cache log đã tải</h2><button class="close-x" data-close="modal-cache" aria-label="Đóng">✕</button></div>
     <p class="muted" id="cache-summary"></p>
     <div class="row">
       <button id="cache-open">Mở thư mục cache</button>
@@ -298,7 +313,15 @@
   </div>
 </div>
 
-<div id="toast" class="hidden"></div>
+<!-- ĐANG MỞ LOG -->
+<div id="busy" class="hidden" role="alertdialog" aria-modal="true" aria-labelledby="busy-title" aria-describedby="busy-detail">
+  <div class="spinner" aria-hidden="true"></div>
+  <b id="busy-title"></b>
+  <span id="busy-detail" class="muted"></span>
+  <button id="busy-cancel">Hủy</button>
+</div>
+
+<div id="toast" class="hidden" role="status"></div>
 
 <script src="jsondiff.js"></script>
 <script src="app.js"></script>

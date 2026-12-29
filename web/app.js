@@ -22,7 +22,7 @@ async function api(path, opts) {
     showGate();
     throw new Error('Cần đăng nhập');
   }
-  if (!r.ok) throw new Error((body && body.error) || `HTTP ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error((body && body.error) || `HTTP ${r.status}`), { status: r.status });
   return body;
 }
 
@@ -34,7 +34,7 @@ function showGate() {
 
 async function gateLogin() {
   const msg = $('gt-msg');
-  msg.className = 'msg';
+  msg.className = 'msg spin';
   msg.textContent = 'Đang kiểm tra…';
   try {
     const r = await fetch('/api/login', {
@@ -46,6 +46,7 @@ async function gateLogin() {
     if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
     location.reload();
   } catch (err) {
+    msg.className = 'msg';
     msg.textContent = err.message;
   }
 }
@@ -57,11 +58,29 @@ function toast(msg, isErr) {
   t.classList.toggle('err', !!isErr);
   t.classList.remove('hidden');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.add('hidden'), 2600);
+  toastTimer = setTimeout(() => t.classList.add('hidden'), isErr ? 6000 : 2600);
+}
+
+// màn hình chờ khi mở log: xoay tới khi fn xong, bấm Hủy (hoặc Esc) thì ngắt request
+let busyCtl = null;
+async function withBusy(title, detail, fn) {
+  if (busyCtl) return;
+  const ctl = busyCtl = new AbortController();
+  const back = document.activeElement;
+  $('busy-title').textContent = title;
+  $('busy-detail').textContent = detail;
+  $('busy').classList.remove('hidden');
+  $('busy-cancel').focus();
+  try { await fn(ctl.signal); }
+  finally {
+    busyCtl = null;
+    $('busy').classList.add('hidden');
+    if (back) back.focus();
+  }
 }
 
 // ---------- state ----------
-const B = 100; // entries / block
+const B = 40; // entries / block: khoảng 1 màn hình, khối lớn hơn làm Firefox phình RAM khi cuộn
 const S = {
   cfg: null,
   scanFiles: [],
@@ -80,7 +99,7 @@ const S = {
   wrap: true,
   localTime: true,
   mode: 'all',       // all | filter
-  filterEntries: null,
+  filterIds: null,   // số thứ tự các dòng khớp; nội dung chỉ tải quanh chỗ đang xem
   filterLabel: '',
   level: '',
   q: '',             // từ khóa đang lọc (để highlight)
@@ -89,12 +108,16 @@ const S = {
   pinned: null,      // đoạn JSON đang ghim ở khung bên phải
   jsonEl: null,      // đoạn JSON đang hiện ở khung bên phải
   currentJson: '',
+  trace: null,       // {id, orig, rows} của khung ghép cặp
   modalJson: '',     // JSON trong popup
   pendingJump: null,
   cmpFirst: null,    // JSON đã chọn làm bên trái, chờ chọn dòng thứ hai
   colw: null,        // {ln,ts,lv,th,lg}
   scaleK: 1,         // hệ số co chiều cao khi quá ~20M px (tránh giới hạn trình duyệt)
   segStart: 0,       // đoạn đang xem — viewport chia nhỏ session thành các đoạn SEG entry
+  openedAt: 0,       // lúc mở phiên đang xem
+  searchSeq: 0,      // chỉ nhận kết quả của lần tìm mới nhất
+  scanning: false,
   segLock: 0,        // chống nhảy đoạn liên tục
 };
 const SEG = 300000; // số entry tối đa mỗi đoạn (giữ chiều cao scroll < ~14M px, an toàn mọi trình duyệt)
@@ -153,22 +176,16 @@ function initColumns() {
   });
 }
 
-function total() { return S.mode === 'filter' ? (S.filterEntries ? S.filterEntries.length : 0) : (S.session ? S.session.total : 0); }
+function total() { return S.mode === 'filter' ? (S.filterIds ? S.filterIds.length : 0) : (S.session ? S.session.total : 0); }
 // số entry của ĐOẠN đang xem (chế độ all) — không phải toàn bộ session
 function viewTotal() {
-  if (S.mode === 'filter') return S.filterEntries ? S.filterEntries.length : 0;
+  if (S.mode === 'filter') return S.filterIds ? S.filterIds.length : 0;
   const t = S.session ? S.session.total : 0;
   return Math.max(0, Math.min(t - S.segStart, SEG));
 }
 function nBlocks() { return Math.ceil(viewTotal() / B); }
-function entryAt(pos) {
-  if (S.mode === 'filter') return S.filterEntries ? S.filterEntries[pos] : null;
-  return S.entries.get(pos);
-}
-function origIdx(pos) {
-  if (S.mode === 'filter') { const e = S.filterEntries && S.filterEntries[pos]; return e ? e.i : pos; }
-  return pos;
-}
+function entryAt(pos) { return S.entries.get(origIdx(pos)); }
+function origIdx(pos) { return S.mode === 'filter' ? S.filterIds[pos] : pos; }
 
 // ---------- virtualized list ----------
 // chiều cao ƯỚC LƯỢNG CỦA 1 BLOCK (B entries) — dùng trước khi đo thật
@@ -234,14 +251,39 @@ function syncLogHead() {
   lh.style.transform = 'translateX(' + x + 'px)';
 }
 
+// vùng log đang trống thì nói rõ: đang tải, chưa có log, hay không có dòng khớp
+function updatePane() {
+  const s = S.session;
+  let text = '', busy = true;
+  if (s && S.mode === 'filter') {
+    busy = false;
+    if (viewTotal()) {
+      if (!S.entries.size) { busy = true; text = 'Đang đọc log…'; }
+    } else text = s.live ? 'Chưa có dòng nào khớp bộ lọc. Dòng mới khớp sẽ tự hiện ra.' : 'Không có dòng nào khớp bộ lọc.';
+  } else if (s && s.total) {
+    if (!S.entries.size) text = 'Đang đọc log…';
+  } else if (s && s.live) {
+    if (s.live.status.startsWith('lỗi')) text = 'Dozzle ' + s.live.status;
+    else text = Date.now() - S.openedAt > 15000 ? 'Container chưa có log mới. Đang chờ…' : 'Đang lấy log từ Dozzle…';
+  } else if (s) {
+    busy = false;
+    text = 'File này không có dòng log nào.';
+  }
+  const p = $('pane-msg');
+  p.classList.toggle('hidden', !text);
+  p.classList.toggle('busy', busy);
+  if (p.textContent !== text) p.textContent = text;
+}
+
 function render() {
   if (!S.session && S.mode !== 'filter') return;
+  updatePane();
   const n = nBlocks();
-  if (n === 0) return;
   ensureOffsets();
+  if (n === 0) return;
   syncLogHead();
   const [v0, v1] = visibleBlocks();
-  const a = Math.max(0, v0 - 2), b = Math.min(n - 1, v1 + 2);
+  const a = Math.max(0, v0 - 1), b = Math.min(n - 1, v1 + 1);
 
   for (const [i, blk] of S.blocks) {
     if (i < a || i > b) { blk.el.remove(); S.blocks.delete(i); }
@@ -284,12 +326,9 @@ function fillBlock(i, blk) {
   const from = base + i * B;
   const count = Math.min(B, viewTotal() - i * B);
   if (count <= 0) return;
-  // chế độ all: cần đủ entries trong map
-  if (S.mode === 'all') {
-    for (let k = from; k < from + count; k++) {
-      if (!S.entries.has(k)) { fetchWindow(i, k); return; }
-    }
-  }
+  const missing = [];
+  for (let k = from; k < from + count; k++) if (!entryAt(k)) missing.push(origIdx(k));
+  if (missing.length) { fetchRows(missing); return; }
   const frag = document.createDocumentFragment();
   for (let k = 0; k < count; k++) {
     const pos = from + k;
@@ -320,33 +359,38 @@ function measure(blk, i) {
   }
 }
 
-// tải từ entry còn thiếu đầu tiên tới hết block (live chỉ thiếu vài dòng cuối)
-function fetchWindow(i, firstMissing) {
-  if (!S.session) return;
-  const end = Math.min(S.segStart + (i + 1) * B, S.session.total);
-  const from = firstMissing != null ? firstMissing : S.segStart + i * B;
-  const count = end - from;
-  if (count <= 0 || S.fetching.has(from)) return;
-  S.fetching.add(from);
+// tải nội dung các dòng còn thiếu của 1 block (live chỉ thiếu vài dòng cuối)
+function fetchRows(ids) {
+  // ids tăng dần: liền nhau thì chỉ cần from + count
+  const run = ids[ids.length - 1] - ids[0] === ids.length - 1;
+  const path = `/api/session/${S.session.id}/entries?` + (run ? `from=${ids[0]}&count=${ids.length}` : `ids=${ids.join(',')}`);
+  if (S.fetching.has(path)) return;
+  S.fetching.add(path);
   const sid = S.session.id;
-  api(`/api/session/${S.session.id}/entries?from=${from}&count=${count}`)
+  api(path)
     .then((r) => {
       if (!S.session || S.session.id !== sid) return; // đã chuyển sang phiên khác
       for (const e of r.entries) S.entries.set(e.i, e);
-      // dọn RAM khi cache phình
-      if (S.entries.size > 60000) {
-        let k = 0;
-        for (const key of S.entries.keys()) {
-          if (k++ >= 20000) break;
-          S.entries.delete(key);
-        }
-      }
+      if (S.entries.size > 2000) trimEntries();
     })
-    .catch((err) => toast('Lỗi đọc log: ' + err.message, true))
+    .catch((err) => {
+      toast('Lỗi đọc log: ' + err.message, true);
+      return new Promise((r) => setTimeout(r, 2000)); // chờ rồi mới thử lại, không gọi dồn dập
+    })
     .finally(() => {
-      S.fetching.delete(from);
+      S.fetching.delete(path);
       scheduleRender();
     });
+}
+
+// chỉ giữ nội dung các dòng đang có trên trang, cuộn lại thì tải lại từ server local
+function trimEntries() {
+  const keep = new Set();
+  const base = S.mode === 'filter' ? 0 : S.segStart;
+  for (const i of S.blocks.keys()) {
+    for (let k = 0; k < B; k++) keep.add(origIdx(base + i * B + k));
+  }
+  for (const key of S.entries.keys()) if (!keep.has(key)) S.entries.delete(key);
 }
 
 function handlePendingJump() {
@@ -489,7 +533,7 @@ function actBtn(act, title, icon) {
   return b;
 }
 
-function buildEntryEl(e, pos, orig) {
+function buildEntryEl(e, pos, orig, goto = S.mode === 'filter') {
   const d = document.createElement('div');
   d.className = 'entry lv-' + (e.lv || 'NONE');
   d.dataset.pos = pos;
@@ -499,7 +543,7 @@ function buildEntryEl(e, pos, orig) {
   }
   const chunks = jsonChunks(e.m);
   const act = span('c-act', '');
-  if (S.mode === 'filter') act.appendChild(actBtn('goto', 'Xem dòng này trong log tổng', ICON_EYE));
+  if (goto) act.appendChild(actBtn('goto', 'Xem dòng này trong log tổng', ICON_EYE));
   if (chunks.length) act.appendChild(actBtn('cmp', 'So sánh JSON của dòng này với dòng khác', ICON_CMP));
   d.appendChild(act);
   d.appendChild(span('c-ln', String((orig != null ? orig : pos) + 1), 'Bấm để copy nguyên dòng log'));
@@ -566,16 +610,24 @@ function isJson(s) {
   } catch (_) { return false; }
 }
 
+const TRACE_RE = /^\[([\w-]{16,64})\]/; // [7atLjfptfgabE0CtUJ3YUUluKNyeGeda] ở đầu nội dung
+
 function fillMsg(el, text, chunks) {
   const q = (S.mode === 'filter' && S.q) ? S.q : '';
-  if (!chunks.length) { appendHighlighted(el, text, q); return; }
   let pos = 0;
+  const trace = TRACE_RE.exec(text);
+  if (trace && !(chunks[0] && chunks[0].start === 0)) {
+    const sp = span('trace', '', 'Bấm để xem cặp request / response cùng traceId');
+    sp.dataset.trace = trace[1];
+    appendHighlighted(sp, trace[0], q);
+    el.appendChild(sp);
+    pos = trace[0].length;
+  }
   for (const c of chunks) {
     if (c.start > pos) appendHighlighted(el, text.slice(pos, c.start), q);
     const sp = document.createElement('span');
     sp.className = 'jch';
     sp.textContent = c.text;
-    sp.dataset.json = c.text;
     sp.title = 'Bấm để mở popup JSON · rê chuột để xem nhanh bên phải';
     el.appendChild(sp);
     pos = c.start + c.text.length;
@@ -708,6 +760,39 @@ function openJsonModal(text) {
 }
 
 function closeJsonModal() { $('jmodal').classList.add('hidden'); }
+
+// ---------- ghép cặp request / response theo traceId ----------
+function openTrace(id, orig) {
+  S.trace = { id, orig, rows: new Map() };
+  $('tr-id').textContent = id;
+  $('tr-body').innerHTML = '';
+  $('modal-trace').classList.remove('hidden');
+  loadTrace();
+}
+
+async function loadTrace() {
+  const t = S.trace, msg = $('tr-msg'), live = S.session.live;
+  msg.textContent = 'Đang tìm…';
+  msg.classList.add('spin');
+  try {
+    const base = `/api/session/${S.session.id}`;
+    const r = await api(`${base}/search?q=${encodeURIComponent(JSON.stringify(t.id))}&max=200`);
+    const { entries } = r.ids.length ? await api(`${base}/entries?ids=${r.ids.join(',')}`) : { entries: [] };
+    if (S.trace !== t) return; // đã bấm traceId khác
+    t.rows = new Map(entries.map((e) => [e.i, e]));
+    $('tr-body').replaceChildren(...entries.map((e) => buildEntryEl(e, e.i, e.i, true)));
+    const cur = $('tr-body').querySelector(`[data-orig="${t.orig}"]`);
+    if (cur) { cur.classList.add('sel'); cur.scrollIntoView({ block: 'nearest' }); }
+    const ms = entries.length > 1 ? new Date(entries[entries.length - 1].ts) - new Date(entries[0].ts) : NaN;
+    msg.textContent = entries.length > 1
+      ? `${r.total} dòng${r.truncated ? ', hiện 200 dòng đầu' : ''}${ms >= 0 ? ` · từ dòng đầu tới dòng cuối ${ms.toLocaleString('vi-VN')} ms` : ''}`
+      : live ? 'Chưa có dòng nào khác, có thì sẽ tự hiện ra' : 'Không có dòng nào khác trong khoảng log đang mở';
+  } catch (err) {
+    if (S.trace === t) msg.textContent = 'Tìm lỗi: ' + err.message;
+  } finally {
+    if (S.trace === t) msg.classList.remove('spin');
+  }
+}
 
 // ---------- so sánh 2 JSON ----------
 // lần bấm đầu giữ lại bên trái, lần thứ hai mở khung so sánh
@@ -849,6 +934,7 @@ function applyTz() {
 
 function updateSessInfo() {
   const s = S.session;
+  updatePane();
   if (!s) { $('sess-info').textContent = ''; return; }
   if (s.live) {
     $('sess-info').textContent = `LIVE · ${s.live.container} · ${s.live.status} · ${s.total.toLocaleString('vi-VN')} dòng (${fmtBytes(s.totalBytes)})`;
@@ -875,11 +961,13 @@ async function openSession(id) {
   }
   S.tabs[kind] = S.tabs[kind] || { id };
   S.session = info;
+  S.openedAt = Date.now();
+  S.searchSeq++;
   S.pendingJump = null;
   S.mode = 'all';
   $('viewport').classList.remove('is-filter');
   S.segStart = 0;
-  S.filterEntries = null;
+  S.filterIds = null;
   S.level = '';
   S.q = '';
   $('search').value = '';
@@ -894,7 +982,7 @@ async function openSession(id) {
   clearInterval(S.liveTimer);
   $('btn-follow').classList.toggle('hidden', !info.live);
   $('btn-end').classList.toggle('hidden', !!info.live); // log realtime: nút Tự kéo đã kiêm việc về cuối
-  if (info.live) S.liveTimer = setInterval(livePoll, 2000);
+  if (info.live) { S.liveTimer = setInterval(livePoll, 2000); fastPoll(); }
   setFollow(!!info.live);
   syncTabs();
 }
@@ -958,7 +1046,7 @@ async function switchTab(kind) {
 setInterval(() => {
   const v = S.tabs.live;
   if (v && !(S.session && S.session.id === v.id)) {
-    api(`/api/session/${v.id}/info`).catch(() => { if (S.tabs.live === v) { S.tabs.live = null; syncTabs(); } });
+    api(`/api/session/${v.id}/info`).catch((err) => { if (err.status === 404 && S.tabs.live === v) { S.tabs.live = null; syncTabs(); } });
   }
 }, 30000);
 
@@ -984,26 +1072,33 @@ function setFollow(on) {
 }
 
 // ---------- realtime (Dozzle) ----------
-async function startLive() {
-  const btn = $('btn-live');
-  btn.disabled = true;
-  try {
-    const r = await api('/api/live/start', {
-      method: 'POST',
-      body: JSON.stringify({ container: $('live-ct').value, minutes: Number($('live-min').value) || 90 }),
-    });
-    await openSession(r.sessionId);
-  } catch (err) {
-    toast('Không mở được log realtime: ' + err.message, true);
-  } finally {
-    btn.disabled = false;
-  }
+// view: bộ lọc cần giữ khi mở lại luồng đã bị đóng
+async function startLive(name = $('live-ct').value, view = null) {
+  const minutes = Number($('live-min').value) || 90;
+  await withBusy(view ? 'Đang nối lại log realtime…' : 'Đang mở log realtime…', `${name} · lấy lùi ${minutes} phút`, async (signal) => {
+    try {
+      const r = await api('/api/live/start', { method: 'POST', body: JSON.stringify({ container: name, minutes }), signal });
+      signal.throwIfAborted();
+      await openSession(r.sessionId);
+      if (view) await restoreView({ ...view, id: r.sessionId, follow: true });
+    } catch (err) {
+      if (err.name !== 'AbortError') toast('Không mở được log realtime: ' + err.message, true);
+      if (view) { backToPicker(); S.tabs.live = null; syncTabs(); } // luồng cũ không còn gì để xem
+    }
+  });
+}
+
+// vừa mở: hỏi dày hơn để dòng đầu tiên hiện ra ngay
+function fastPoll() {
+  clearTimeout(S.fastTimer);
+  if (S.session && S.session.live && !S.session.total && Date.now() - S.openedAt < 15000) S.fastTimer = setTimeout(livePoll, 400);
 }
 
 async function loadLiveContainers(quiet) {
   const sel = $('live-ct');
   const btn = $('btn-live-scan');
   btn.disabled = true;
+  if (!sel.value) sel.innerHTML = '<option value="">Đang quét container…</option>';
   try {
     const r = await api('/api/live/containers');
     const keep = sel.value || r.current;
@@ -1013,6 +1108,7 @@ async function loadLiveContainers(quiet) {
     if (r.containers.includes(keep)) sel.value = keep;
     if (!quiet) toast(`Tìm thấy ${r.containers.length} container`);
   } catch (err) {
+    if (!sel.value) sel.innerHTML = '<option value="">Chưa lấy được, bấm Quét container</option>';
     if (!quiet) toast(err.message, true);
   } finally {
     btn.disabled = false;
@@ -1023,6 +1119,7 @@ async function loadLiveContainers(quiet) {
 async function livePoll() {
   if (!S.session || !S.session.live || S.livePolling) return;
   S.livePolling = true;
+  const prev = S.session;
   try {
     const info = await api(`/api/session/${S.session.id}/info`);
     if (!S.session || info.id !== S.session.id) return;
@@ -1031,25 +1128,26 @@ async function livePoll() {
     S.session = info;
     updateSessInfo();
     if (info.total === oldTotal) return;
+    if (S.trace && S.trace.rows.size < 2 && !$('modal-trace').classList.contains('hidden')) loadTrace(); // response vừa về
+    S.entries.delete(oldTotal - 1); // dòng cuối cũ có thể chưa ghi xong (stack trace)
     if (S.mode === 'filter') {
       // chỉ tìm phần mới (từ dòng cuối cũ — có thể chưa ghi xong) rồi nối vào kết quả đang có
       const q = $('search').value.trim();
       const from = Math.max(0, oldTotal - 1);
-      const list = S.filterEntries;
+      const list = S.filterIds;
       const r = await api(`/api/session/${info.id}/search?q=${encodeURIComponent(q)}&level=${encodeURIComponent(S.level)}&max=100000&from=${from}`);
-      if (S.mode !== 'filter' || S.filterEntries !== list) return; // người dùng đã tìm cái khác
+      if (S.mode !== 'filter' || S.filterIds !== list) return; // người dùng đã tìm cái khác
       let keep = list.length;
-      while (keep > 0 && list[keep - 1].i >= from) keep--;
+      while (keep > 0 && list[keep - 1] >= from) keep--;
       if (keep < list.length) {
         const lastBlk = S.blocks.get(Math.floor(keep / B));
         if (lastBlk) lastBlk.filled = false;
       }
       list.length = keep;
-      for (const e of r.matches) list.push(e);
+      for (const i of r.ids) list.push(i);
       S.filterLabel = filterLabel({ total: keep + r.total, truncated: r.truncated }, q, S.level);
       $('filter-text').textContent = S.filterLabel;
     } else {
-      S.entries.delete(oldTotal - 1); // dòng cuối cũ có thể chưa ghi xong (stack trace)
       if (following() && info.total - S.segStart > SEG) { setSegment(Math.floor((info.total - 1) / SEG) * SEG); return; }
     }
     for (let i = S.heights.length; i < nBlocks(); i++) S.heights[i] = estimateBlockH();
@@ -1058,10 +1156,18 @@ async function livePoll() {
     S.offsetsDirty = true;
     scheduleRender();
   } catch (err) {
-    clearInterval(S.liveTimer);
-    toast('Mất kết nối log realtime: ' + err.message, true);
+    if (!S.session || S.session.id !== prev.id) return;
+    if (err.status === 404) { // server đã đóng luồng (máy ngủ lâu, app khởi động lại) → tự mở lại, giữ bộ lọc
+      clearInterval(S.liveTimer);
+      saveView();
+      startLive(prev.live.container, S.tabs.live);
+      return;
+    }
+    S.session = prev; // chưa nối được phần mới: lần sau hỏi lại từ đúng chỗ này
+    $('sess-info').textContent = `LIVE · ${prev.live.container} · mất kết nối, đang tự thử lại…`;
   } finally {
     S.livePolling = false;
+    fastPoll();
   }
 }
 
@@ -1084,12 +1190,23 @@ function backToPicker() {
 // ---------- scan & load ----------
 async function doScan() {
   const from = $('d-from').value, to = $('d-to').value;
+  if (S.scanning) return;
   if (!from || !to) { toast('Chọn ngày Từ / Đến trước'); return; }
+  if (from > to) { toast('Ngày Từ phải trước hoặc bằng ngày Đến', true); return; }
   const summary = $('scan-summary');
+  S.scanning = true;
+  S.scanFiles = [];
+  $('btn-load').disabled = true;
+  document.querySelectorAll('#btn-scan, .quick').forEach((b) => { b.disabled = true; });
+  summary.classList.add('spin');
   summary.textContent = 'Đang quét bucket…';
   try {
     const body = { from, to, fromHour: S.scanFromHour, toHour: S.scanToHour };
     const r = await api('/api/scan', { method: 'POST', body: JSON.stringify(body) });
+    if ($('d-from').value !== from || $('d-to').value !== to) { // đổi ngày trong lúc đang quét
+      summary.innerHTML = 'Đã đổi ngày, bấm <b>Quét</b> để tìm lại.';
+      return;
+    }
     S.scanFiles = r.files;
     const cached = r.files.filter((f) => f.cached).length;
     summary.innerHTML = r.count
@@ -1101,6 +1218,10 @@ async function doScan() {
   } catch (err) {
     summary.textContent = '';
     toast('Quét lỗi: ' + err.message, true);
+  } finally {
+    S.scanning = false;
+    summary.classList.remove('spin');
+    document.querySelectorAll('#btn-scan, .quick').forEach((b) => { b.disabled = false; });
   }
 }
 
@@ -1127,11 +1248,13 @@ function setQuick(q) {
 
 async function doLoad() {
   if (!S.scanFiles.length) return;
+  $('btn-load').disabled = true; // bấm hai lần không tạo hai lượt tải
   const body = { files: S.scanFiles.map((f) => ({ key: f.key, date: f.date, hour: f.hour, size: f.size })) };
   try {
     const r = await api('/api/load', { method: 'POST', body: JSON.stringify(body) });
     pollJob(r.jobId);
   } catch (err) {
+    $('btn-load').disabled = false;
     toast('Tải lỗi: ' + err.message, true);
   }
 }
@@ -1140,10 +1263,15 @@ function pollJob(id) {
   S.currentJobId = id;
   $('progress').classList.remove('hidden');
   $('pbar-errors').classList.add('hidden');
+  $('pbar-fill').style.width = '0%';
+  $('pbar-text').textContent = 'Đang bắt đầu tải…';
   clearInterval(S.jobTimer);
   S.jobTimer = setInterval(async () => {
     let j;
-    try { j = await api('/api/job/' + id); } catch (_) { return; }
+    try { j = await api('/api/job/' + id); } catch (err) {
+      if (err.status !== 404) return; // mạng chập chờn: lần sau hỏi lại
+      j = { status: 'error', errors: ['App đã khởi động lại, hãy tải lại'] };
+    }
     const pct = j.bytesTotal > 0 ? Math.round((j.bytesDone / j.bytesTotal) * 100) : (j.done / Math.max(1, j.total)) * 100;
     $('pbar-fill').style.width = Math.min(100, pct) + '%';
     const cur = j.current ? j.current.split('/').pop() : '';
@@ -1156,6 +1284,7 @@ function pollJob(id) {
     }
     if (j.status !== 'running') {
       clearInterval(S.jobTimer);
+      $('btn-load').disabled = !S.scanFiles.length;
       if (j.status === 'done') {
         $('pbar-text').textContent = 'Xong!';
         setTimeout(() => $('progress').classList.add('hidden'), 800);
@@ -1182,23 +1311,27 @@ async function doSearch() {
   if (!q && !level) { clearFilter(); return; }
   const fb = $('filter-bar');
   fb.classList.remove('hidden');
+  const seq = ++S.searchSeq;
   $('filter-text').textContent = 'Đang tìm…';
+  $('filter-text').classList.add('spin');
   try {
-    const sid = S.session.id;
-    const max = S.session.live ? 100000 : 20000;
-    const r = await api(`/api/session/${S.session.id}/search?q=${encodeURIComponent(q)}&level=${encodeURIComponent(level)}&max=${max}`);
-    if (!S.session || S.session.id !== sid) return; // đã chuyển sang phiên khác
+    const r = await api(`/api/session/${S.session.id}/search?q=${encodeURIComponent(q)}&level=${encodeURIComponent(level)}&max=100000`);
+    if (seq !== S.searchSeq) return; // đã tìm cái khác, bỏ lọc hoặc chuyển phiên
     S.mode = 'filter';
     $('viewport').classList.add('is-filter');
-    S.filterEntries = r.matches;
+    S.filterIds = r.ids;
     S.q = searchHighlightTerm(q);
     S.filterLabel = filterLabel(r, q, level);
     $('filter-text').textContent = S.filterLabel;
     $('jump-status').textContent = '';
     resetViewData();
   } catch (err) {
-    $('filter-text').textContent = '';
+    if (seq !== S.searchSeq) return;
+    $('filter-text').textContent = S.mode === 'filter' ? S.filterLabel : '';
+    fb.classList.toggle('hidden', S.mode !== 'filter');
     toast('Tìm kiếm lỗi: ' + err.message, true);
+  } finally {
+    if (seq === S.searchSeq) $('filter-text').classList.remove('spin');
   }
 }
 
@@ -1238,9 +1371,11 @@ function applyAdvancedSearch() {
 }
 
 function clearFilter() {
+  S.searchSeq++;
+  $('filter-text').classList.remove('spin');
   S.mode = 'all';
   $('viewport').classList.remove('is-filter');
-  S.filterEntries = null;
+  S.filterIds = null;
   S.level = '';
   S.q = '';
   S.segStart = 0;
@@ -1337,7 +1472,7 @@ async function openSettings() {
 
 async function saveSettings() {
   const msg = $('st-msg');
-  msg.className = 'msg';
+  msg.className = 'msg spin';
   msg.textContent = 'Đang lưu…';
   try {
     const cfgBody = {
@@ -1372,13 +1507,14 @@ async function saveSettings() {
     if (S.cfg.dozzleUrl) loadLiveContainers(true);
     setTimeout(() => { $('modal-settings').classList.add('hidden'); }, 700);
   } catch (err) {
+    msg.className = 'msg';
     msg.textContent = err.message;
   }
 }
 
 async function testConn() {
   const msg = $('st-msg');
-  msg.className = 'msg';
+  msg.className = 'msg spin';
   msg.textContent = 'Đang đăng nhập vào MinIO Console…';
   try {
     // lưu tạm các giá trị trên form để backend dùng khi test
@@ -1407,6 +1543,7 @@ async function testConn() {
     if (r.dates != null) m += ` · bucket có ${r.dates} ngày`;
     msg.textContent = m;
   } catch (err) {
+    msg.className = 'msg';
     msg.textContent = err.message;
   }
 }
@@ -1463,7 +1600,7 @@ function updateBucketBadge() {
 // ---------- setup screen ----------
 async function saveSetup() {
   const msg = $('su-msg');
-  msg.className = 'msg';
+  msg.className = 'msg spin';
   msg.textContent = 'Đang lưu & đăng nhập…';
   try {
     const r = await api('/api/config', {
@@ -1483,6 +1620,7 @@ async function saveSetup() {
     await afterConfigSaved(r);
     setTimeout(() => $('setup').classList.add('hidden'), 500);
   } catch (err) {
+    msg.className = 'msg';
     msg.textContent = err.message;
   }
 }
@@ -1513,6 +1651,13 @@ function wire() {
   // picker
   document.querySelectorAll('.quick').forEach((b) => b.addEventListener('click', () => setQuick(b.dataset.q)));
   $('btn-scan').addEventListener('click', doScan);
+  // sửa ngày bằng tay: bỏ khoảng giờ của "24 giờ" và kết quả quét cũ
+  for (const id of ['d-from', 'd-to']) $(id).addEventListener('change', () => {
+    S.scanFromHour = S.scanToHour = null;
+    S.scanFiles = [];
+    $('btn-load').disabled = true;
+    if (!S.scanning) $('scan-summary').innerHTML = 'Đã đổi ngày, bấm <b>Quét</b> để tìm lại.';
+  });
   $('btn-load').addEventListener('click', doLoad);
   $('btn-cancel').addEventListener('click', () => {
     if (S.currentJobId) api(`/api/job/${S.currentJobId}/cancel`, { method: 'POST' }).catch(() => {});
@@ -1524,7 +1669,8 @@ function wire() {
   $('tab-live').addEventListener('click', () => switchTab('live'));
   $('live-setup').addEventListener('click', openSettings);
   $('btn-end').addEventListener('click', gotoEnd);
-  $('btn-live').addEventListener('click', startLive);
+  $('btn-live').addEventListener('click', () => startLive());
+  $('busy-cancel').addEventListener('click', () => { if (busyCtl) busyCtl.abort(); });
   $('btn-live-scan').addEventListener('click', () => loadLiveContainers(false));
   $('btn-wrap').addEventListener('click', () => { S.wrap = !S.wrap; applyWrap(); });
   $('btn-meta').addEventListener('click', () => applyMeta($('viewer').classList.contains('no-meta')));
@@ -1568,40 +1714,46 @@ function wire() {
   window.addEventListener('resize', scheduleRender);
   vp.addEventListener('mouseover', (e) => {
     const ch = e.target.closest && e.target.closest('.jch');
-    if (ch) hoverJson(ch.dataset.json, ch);
+    if (ch) hoverJson(ch.textContent, ch);
   });
-  vp.addEventListener('click', async (e) => {
+  const onLogClick = async (e) => {
     const btn = e.target.closest('.c-act button');
     if (btn) {
       const row = btn.closest('.entry');
-      if (btn.dataset.act === 'goto') gotoPos(+row.dataset.orig);
+      if (btn.dataset.act === 'goto') { $('modal-trace').classList.add('hidden'); gotoPos(+row.dataset.orig); }
       else {
         // dòng có nhiều đoạn JSON: lấy đoạn dài nhất
-        const texts = [...row.querySelectorAll('.jch')].map((x) => x.dataset.json);
+        const texts = [...row.querySelectorAll('.jch')].map((x) => x.textContent);
         pickCompare(texts.reduce((a, b) => (b.length > a.length ? b : a)));
       }
+      return;
+    }
+    const tr = e.target.closest('.trace');
+    if (tr) {
+      if (getSelection().isCollapsed && vp.contains(tr)) openTrace(tr.dataset.trace, +tr.closest('.entry').dataset.orig);
       return;
     }
     const jch = e.target.closest && e.target.closest('.jch');
     if (jch) {
       if (!getSelection().isCollapsed) return; // đang bôi đen để copy, không bật popup
       // click = mở popup JSON (chủ động, không tự bật/tắt theo chuột)
-      openJsonModal(jch.dataset.json);
+      openJsonModal(jch.textContent);
       return;
     }
     const ln = e.target.closest && e.target.closest('.c-ln');
     if (ln) {
       const entry = ln.closest('.entry');
-      const pos = +entry.dataset.pos;
-      const eData = entryAt(pos);
+      const eData = vp.contains(entry) ? entryAt(+entry.dataset.pos) : S.trace.rows.get(+entry.dataset.orig);
       const raw = eData ? (eData.raw || eData.m) : '';
-      try { await navigator.clipboard.writeText(raw); toast('Đã copy dòng #' + (origIdx(pos) + 1)); }
+      try { await navigator.clipboard.writeText(raw); toast('Đã copy dòng #' + (+entry.dataset.orig + 1)); }
       catch (_) { toast('Không copy được (trình duyệt chặn clipboard)', true); }
       return;
     }
     const entry = e.target.closest && e.target.closest('.entry');
-    if (entry) selectEntry(entry);
-  });
+    if (entry && vp.contains(entry)) selectEntry(entry);
+  };
+  vp.addEventListener('click', onLogClick);
+  $('tr-body').addEventListener('click', onLogClick);
 
   // json panel
   $('jp-close').addEventListener('click', () => {
@@ -1677,18 +1829,18 @@ function wire() {
   $('file-input').addEventListener('change', async () => {
     const f = $('file-input').files[0];
     if (!f) return;
-    toast('Đang giải nén ' + f.name + '…');
     const fd = new FormData();
     fd.append('file', f);
-    try {
-      const r = await fetch('/api/import-upload', { method: 'POST', body: fd });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
-      await openSession(j.sessionId);
-      toast('Đã mở ' + f.name);
-    } catch (err) {
-      toast('Mở file lỗi: ' + err.message, true);
-    }
+    await withBusy('Đang giải nén…', `${f.name} · ${fmtBytes(f.size)}`, async (signal) => {
+      try {
+        const j = await api('/api/import-upload', { method: 'POST', body: fd, signal });
+        signal.throwIfAborted();
+        await openSession(j.sessionId);
+        toast('Đã mở ' + f.name);
+      } catch (err) {
+        if (err.name !== 'AbortError') toast('Mở file lỗi: ' + err.message, true);
+      }
+    });
     $('file-input').value = '';
   });
 
@@ -1696,7 +1848,7 @@ function wire() {
   document.querySelectorAll('[data-close]').forEach((b) =>
     b.addEventListener('click', () => $(b.dataset.close).classList.add('hidden')));
   document.querySelectorAll('.overlay').forEach((o) =>
-    o.addEventListener('click', (e) => { if (e.target === o) o.classList.add('hidden'); }));
+    o.addEventListener('click', (e) => { if (e.target === o && o.id !== 'gate') o.classList.add('hidden'); }));
   // khóa truy cập VPS
   $('gt-go').addEventListener('click', gateLogin);
   $('gt-pass').addEventListener('keydown', (e) => { if (e.key === 'Enter') gateLogin(); });
@@ -1765,8 +1917,9 @@ function wire() {
   window.addEventListener('keydown', (e) => {
     if (e.altKey && e.code === 'KeyZ') { e.preventDefault(); S.wrap = !S.wrap; applyWrap(); }
     if ((e.ctrlKey || e.metaKey) && e.code === 'KeyF' && !$('viewer').classList.contains('hidden')) {
-      e.preventDefault();
       const open = (id) => !$(id).classList.contains('hidden');
+      if (open('modal-trace') && !open('jmodal') && !open('modal-compare')) return; // khung này dùng tìm kiếm của trình duyệt
+      e.preventDefault();
       const box = open('modal-compare') ? $('cmp-q')
         : open('jmodal') ? $('jm-q')
         : $('json-panel').contains(document.activeElement) ? $('jp-q') : $('search');
@@ -1774,9 +1927,12 @@ function wire() {
       box.select();
     }
     if (e.key === 'Escape') {
+      if (busyCtl) { busyCtl.abort(); return; }
       $('view-menu').open = false;
-      document.querySelectorAll('.overlay:not(#setup)').forEach((o) => o.classList.add('hidden'));
-      setPin(false);
+      // khung chồng nhau (JSON mở từ khung ghép cặp): mỗi lần Esc đóng khung trên cùng
+      const top = [...document.querySelectorAll('.overlay:not(.hidden, #setup, #gate)')].pop();
+      if (top) top.classList.add('hidden');
+      else setPin(false);
     }
   });
 }
@@ -1787,7 +1943,7 @@ function setConn(state, text, detail) {
   c.className = 'conn ' + state;
   if (c.textContent !== text) c.textContent = text;
   c.title = detail || '';
-  document.querySelectorAll('#btn-scan, .quick').forEach((b) => { b.disabled = state === 'busy'; });
+  document.querySelectorAll('#btn-scan, .quick').forEach((b) => { b.disabled = state === 'busy' || S.scanning; });
 }
 
 async function pollConn() {

@@ -96,7 +96,7 @@ type entryReader struct {
 	rest string // dòng dư từ lần đọc trước
 }
 
-func openEntryReader(ix *FileIndex, seek int64) (*entryReader, error) {
+func openEntryReader(ix *FileIndex, seek int64, bufSize int) (*entryReader, error) {
 	f, err := os.Open(ix.Path)
 	if err != nil {
 		return nil, err
@@ -107,10 +107,10 @@ func openEntryReader(ix *FileIndex, seek int64) (*entryReader, error) {
 			f.Close()
 			return nil, err
 		}
-		er.r = bufio.NewReaderSize(f, 1<<20)
+		er.r = bufio.NewReaderSize(f, bufSize)
 		er.off = seek
 	} else {
-		er.r = bufio.NewReaderSize(f, 1<<20)
+		er.r = bufio.NewReaderSize(f, bufSize)
 	}
 	return er, nil
 }
@@ -196,7 +196,7 @@ func ReadEntries(ix *FileIndex, localFrom, count int64) ([]Entry, error) {
 		return nil, nil
 	}
 	seek, base := chunkFor(ix, localFrom)
-	er, err := openEntryReader(ix, seek)
+	er, err := openEntryReader(ix, seek, 64<<10)
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +243,7 @@ func chunkFor(ix *FileIndex, local int64) (seek int64, entryAt int64) {
 // Search quét toàn file, trả về chỉ số entry (trong file) khớp q (chứa, không phân biệt hoa thường)
 // và/hoặc đúng level. Gọi cb cho từng kết quả; cb trả false để dừng.
 func Search(ix *FileIndex, q, level string, cb func(local int64, e Entry) bool) error {
-	er, err := openEntryReader(ix, 0)
+	er, err := openEntryReader(ix, 0, 1<<20)
 	if err != nil {
 		return err
 	}
@@ -553,7 +553,7 @@ func SearchScan(ix *FileIndex, q, level string, ctx context.Context, cb func(loc
 // (dùng cho log live: chỉ tìm phần mới nối thêm).
 func SearchScanFrom(ix *FileIndex, fromLocal int64, q, level string, ctx context.Context, cb func(local int64, e Entry) bool) error {
 	seek, local := chunkFor(ix, fromLocal)
-	er, err := openEntryReader(ix, seek)
+	er, err := openEntryReader(ix, seek, 1<<20)
 	if err != nil {
 		return err
 	}
@@ -694,26 +694,42 @@ func (s *Session) Read(from, count int64) []Entry {
 	return out
 }
 
-// Search toàn session; trả về tối đa maxResult entry khớp (kèm nội dung) + tổng số khớp.
-// Dùng SearchScan (quét nhanh không cấp phát cho từng dòng) — Raw rỗng để payload gọn;
-// nội dung đầy đủ của dòng nào cần copy thì fetch riêng qua /entries.
-func (s *Session) Search(q, level string, maxResult int, ctx context.Context) (matches []Entry, total int64, truncated bool, err error) {
-	return s.SearchFrom(0, q, level, maxResult, ctx)
+// ReadIDs đọc các entry theo danh sách chỉ số tăng dần (kết quả lọc); các chỉ số gần nhau đọc chung một lượt.
+func (s *Session) ReadIDs(ids []int64) []Entry {
+	out := make([]Entry, 0, len(ids))
+	for i := 0; i < len(ids); {
+		j := i + 1
+		for j < len(ids) && ids[j] > ids[j-1] && ids[j]-ids[i] < 500 {
+			j++
+		}
+		k := i
+		for _, e := range s.Read(ids[i], ids[j-1]-ids[i]+1) {
+			if k < j && e.Idx == ids[k] {
+				out = append(out, e)
+				k++
+			}
+		}
+		i = j
+	}
+	return out
 }
 
-// SearchFrom như Search nhưng chỉ xét entry có chỉ số toàn cục >= from.
-func (s *Session) SearchFrom(from int64, q, level string, maxResult int, ctx context.Context) (matches []Entry, total int64, truncated bool, err error) {
-	matches = []Entry{}
+// SearchFrom tìm toàn session từ entry có chỉ số toàn cục >= from; trả về tối đa maxResult
+// chỉ số khớp + tổng số khớp. Nội dung lấy sau bằng ReadIDs, chỉ cho phần đang xem.
+func (s *Session) SearchFrom(from int64, q, level string, maxResult int, ctx context.Context) (ids []int64, total int64, truncated bool, err error) {
+	ids = []int64{}
 	for fi, f := range s.Files {
 		base := s.Cut[fi]
 		if s.Cut[fi+1] <= from {
 			continue
 		}
-		err = SearchScanFrom(f, max(0, from-base), q, level, ctx, func(local int64, e Entry) bool {
+		err = SearchScanFrom(f, max(0, from-base), q, level, ctx, func(local int64, _ Entry) bool {
+			if local >= f.Entries {
+				return false // file live vừa ghi thêm, index chưa có: lần hỏi sau sẽ thấy
+			}
 			total++
-			if int64(len(matches)) < int64(maxResult) {
-				e.Idx = base + local
-				matches = append(matches, e)
+			if len(ids) < maxResult {
+				ids = append(ids, base+local)
 			}
 			return true
 		})
@@ -729,7 +745,7 @@ func (s *Session) SearchFrom(from int64, q, level string, maxResult int, ctx con
 func (s *Session) ExportSearch(w io.Writer, q, level string, ctx context.Context) (count int64, err error) {
 	query := parseSearchQuery(q, level)
 	for _, ix := range s.Files {
-		er, openErr := openEntryReader(ix, 0)
+		er, openErr := openEntryReader(ix, 0, 1<<20)
 		if openErr != nil {
 			return count, openErr
 		}
