@@ -4,22 +4,27 @@ globalThis.esc = (s) => String(s).replace(/</g, '&lt;');
 globalThis.colorJson = globalThis.esc;
 const { jsonTable } = require('../web/jsontable.js');
 
-test('mảng object: gộp cột của mọi phần tử, thiếu khóa thì ô trống', () => {
-  assert.equal(jsonTable([{ a: 1 }, { b: null }]),
+test('mảng object phẳng: gộp cột của mọi phần tử, thiếu khóa thì ô trống', () => {
+  assert.equal(jsonTable([{ a: 1 }, { b: ['x'] }]),
     '<table><tr class="g"><th>#</th><th class="k">a</th><th class="k">b</th></tr>' +
-    '<tr class="g"><th>0</th><td><div class="v">1</div></td><td></td></tr>' +
-    '<tr class="g"><th>1</th><td></td><td><div class="v">null</div></td></tr></table>');
+    '<tr class="g"><th>0</th><td><div class="v">1</div></td><td><div class="v"></div></td></tr>' +
+    '<tr class="g"><th>1</th><td><div class="v"></div></td><td><div class="v">["x"]</div></td></tr></table>');
 });
 
-test('object lồng nhau thành bảng con, rỗng thì ghi thẳng', () => {
-  assert.equal(jsonTable({ a: { b: 1 }, c: [], d: [1, { e: 2 }] }),
+test('lồng nhau thành mục đóng/mở, rỗng hoặc mảng phẳng thì ghi thẳng', () => {
+  assert.equal(jsonTable({ a: { b: 1 }, c: {}, d: [1, 2] }),
     '<table><tr><th>Khóa</th><th>Giá trị</th></tr>' +
-    '<tr><td class="k">a</td><td><table><tr><td class="k">b</td><td><div class="v">1</div></td></tr></table></td></tr>' +
-    '<tr><td class="k">c</td><td>[]</td></tr>' +
-    '<tr><td class="k">d</td><td><table><tr><td class="k">0</td><td><div class="v">1</div></td></tr>' +
-    '<tr><td class="k">1</td><td><table><tr><td class="k">e</td><td><div class="v">2</div></td></tr></table></td></tr></table></td></tr></table>');
+    '<tr><td colspan="2"><details open><summary>a</summary><table><tr><td class="k">b</td><td>1</td></tr></table></details></td></tr>' +
+    '<tr><td class="k">c</td><td>{}</td></tr>' +
+    '<tr><td class="k">d</td><td>[1,2]</td></tr></table>');
+});
+
+test('mảng 1 phần tử hoặc phần tử có object lồng nhau thì xếp dọc, không trải cột', () => {
+  assert.ok(!jsonTable([{ a: 1 }]).includes('class="g"'));
+  assert.ok(!jsonTable([{ a: { b: 1 } }, { a: 2 }]).includes('class="g"'));
 });
 
 test('khóa và giá trị được escape', () => {
-  assert.ok(!jsonTable([{ '<i>': '<b>' }]).match(/<i>|<b>/));
+  assert.ok(!jsonTable([{ '<i>': '<b>' }, { '<i>': { '<i>': '<b>' } }]).match(/<i>|<b>/));
+  assert.ok(!jsonTable([{ '<i>': '<b>' }, {}]).match(/<i>|<b>/));
 });

@@ -61,6 +61,7 @@
   </nav>
   <span id="conn" class="conn busy" role="status">Đang kết nối MinIO…</span>
   <div class="spacer"></div>
+  <span id="stats" class="hidden"><span id="st-cpu"></span><span id="st-mem"></span></span>
   <button id="btn-import" title="Mở file .tar.gz đã tải sẵn trên máy">Mở file .tar.gz</button>
   <button id="btn-cache" title="Quản lý & dọn rác file log đã tải">Cache</button>
   <button id="btn-settings">Cài đặt</button>
@@ -196,7 +197,7 @@
       </div>
       <div class="find-box" data-find="jp"></div>
       <div id="jp-body"></div>
-      <div class="jp-hint muted small">Rê chuột vào đoạn <code>{...}</code> để xem nhanh · <b>bấm</b> vào đoạn để mở popup · kéo mép cột ở header để đổi độ rộng</div>
+      <div class="jp-hint muted small">Rê chuột vào đoạn <code>{...}</code> để xem nhanh · <b>bấm</b> vào đoạn để mở popup · bấm vào <b>số</b> để tính nhanh · kéo mép cột ở header để đổi độ rộng</div>
     </aside>
   </div>
 </main>
@@ -322,10 +323,25 @@
   <button id="busy-cancel">Hủy</button>
 </div>
 
+<!-- TÍNH NHANH: app.js đặt vào khung JSON có số vừa bấm -->
+<div id="calc" class="hidden" role="group" aria-label="Tính nhanh">
+  <div class="seg" id="calc-op">
+    <button data-v="+" class="on" title="Số bấm tiếp theo sẽ được cộng">+</button>
+    <button data-v="-" title="Số bấm tiếp theo sẽ bị trừ">−</button>
+    <button data-v="*" title="Nhân với số bấm tiếp theo">×</button>
+    <button data-v="/" title="Chia cho số bấm tiếp theo">÷</button>
+  </div>
+  <input id="calc-q" aria-label="Phép tính" placeholder="Bấm vào số trong JSON, hoặc gõ phép tính" spellcheck="false">
+  <output id="calc-r" for="calc-q"></output>
+  <button id="calc-copy">Copy kết quả</button>
+  <button id="calc-close" class="close-x" title="Xóa phép tính và đóng" aria-label="Xóa phép tính và đóng">✕</button>
+</div>
+
 <div id="toast" class="hidden" role="status"></div>
 
 <script src="jsondiff.js"></script>
 <script src="jsontable.js"></script>
+<script src="calc.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

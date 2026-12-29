@@ -611,20 +611,23 @@ function jsonChunks(text) {
 function isJson(s) {
   try {
     const v = JSON.parse(s);
-    return v !== null && typeof v === 'object';
+    return v !== null && typeof v === 'object' && Object.keys(v).length > 0;
   } catch (_) { return false; }
 }
 
-const TRACE_RE = /^\[([\w-]{16,64})\]/; // [7atLjfptfgabE0CtUJ3YUUluKNyeGeda] ở đầu nội dung
+// [7atLjfptfgabE0CtUJ3YUUluKNyeGeda] ở đầu nội dung, hoặc trong tiêu đề dưới vạch kẻ: "═════\n  RESPONSE   [id] — 991 ms"
+const TRACE_RE = /^(\s*[═━─=-]{5,}\s*[^\[\]{}\n]*)?\[([\w-]{16,64})\]/;
 
 function fillMsg(el, text, chunks) {
   const q = (S.mode === 'filter' && S.q) ? S.q : '';
   let pos = 0;
   const trace = TRACE_RE.exec(text);
-  if (trace && !(chunks[0] && chunks[0].start === 0)) {
+  const at = trace ? (trace[1] || '').length : 0;
+  if (trace && !(chunks[0] && chunks[0].start === at)) {
+    if (at) appendHighlighted(el, text.slice(0, at), q);
     const sp = span('trace', '', 'Bấm để xem cặp request / response cùng traceId');
-    sp.dataset.trace = trace[1];
-    appendHighlighted(sp, trace[0], q);
+    sp.dataset.trace = trace[2];
+    appendHighlighted(sp, trace[0].slice(at), q);
     el.appendChild(sp);
     pos = trace[0].length;
   }
@@ -674,7 +677,7 @@ function colorJson(s) {
       const tok = s.slice(i, Math.min(j + 1, s.length));
       let k = j + 1;
       while (k < s.length && (s[k] === ' ' || s[k] === '\n' || s[k] === '\t')) k++;
-      push(s[k] === ':' ? 'jk' : 'js', tok);
+      push(s[k] === ':' ? 'jk' : /^"-?\d+(\.\d+)?"$/.test(tok) ? 'js jnum' : 'js', tok); // số ghi dạng chuỗi vẫn bấm để tính được
       i = j + 1;
     } else if (ch >= '0' && ch <= '9' || (ch === '-' && s[i + 1] >= '0' && s[i + 1] <= '9')) {
       let j = i + 1;
@@ -861,19 +864,20 @@ function findIn(p) {
   const body = $(FIND_BODY[p]);
   body.querySelectorAll('.cur').forEach((el) => el.classList.remove('cur'));
   // ô chứa bảng con thì bỏ qua, chỉ đánh dấu ô trong cùng
-  body.querySelectorAll('td:not(:has(table)), th.k, .jl').forEach((el) =>
+  body.querySelectorAll('td:not(:has(table)), th.k, summary, .jl').forEach((el) =>
     el.classList.toggle('hit', q !== '' && el.textContent.toLowerCase().includes(q)));
   stepFind(p, 0);
 }
 
 // step: 1 = chỗ tiếp theo, -1 = chỗ trước, 0 = chỉ cập nhật số đếm
 function stepFind(p, step) {
-  const hits = [...$(FIND_BODY[p]).querySelectorAll('tr:not(.g):has(> td.hit), tr.g > .hit, .jl.hit')];
+  const hits = [...$(FIND_BODY[p]).querySelectorAll('tr:not(.g):has(> td.hit), tr.g > .hit, summary.hit, .jl.hit')];
   let i = hits.findIndex((el) => el.classList.contains('cur'));
   if (step && hits.length) {
     if (i >= 0) hits[i].classList.remove('cur');
     i = i < 0 ? (step > 0 ? 0 : hits.length - 1) : (i + step + hits.length) % hits.length;
     hits[i].classList.add('cur');
+    for (let d = hits[i].closest('details'); d; d = d.parentElement.closest('details')) d.open = true; // mục đang đóng
     hits[i].scrollIntoView({ block: 'center' });
   }
   $(p + '-n').textContent = $(p + '-q').value.trim() ? `${i + 1}/${hits.length}` : '';
@@ -925,8 +929,25 @@ function applyTz() {
   resetViewData(true);
 }
 
+// CPU / RAM của container đang xem realtime (cộng mọi replica); nền ô đầy dần theo giới hạn
+function renderStats() {
+  const st = S.session && S.session.live && S.session.live.stats;
+  $('stats').classList.toggle('hidden', !st);
+  if (!st) return;
+  const put = (id, text, max, pct) => {
+    $(id).innerHTML = text + (max ? `<i> / ${max}</i>` : ''); // màn hình hẹp ẩn phần giới hạn, rê chuột vẫn thấy
+    $(id).title = $(id).textContent;
+    $(id).style.setProperty('--pct', Math.min(100, pct || 0) + '%');
+    $(id).classList.toggle('hot', pct >= 90);
+  };
+  // Docker tính 100% cho mỗi core
+  put('st-cpu', `CPU ${st.cpu.toFixed(1)}%`, st.cpuLimit && +st.cpuLimit.toFixed(1) + ' core', st.cpuLimit ? st.cpu / st.cpuLimit : st.cpu);
+  put('st-mem', `RAM ${fmtBytes(st.memoryUsage)}`, st.memoryLimit && fmtBytes(st.memoryLimit), st.memoryLimit ? st.memoryUsage / st.memoryLimit * 100 : 0);
+}
+
 function updateSessInfo() {
   const s = S.session;
+  renderStats();
   updatePane();
   if (!s) { $('sess-info').textContent = ''; return; }
   if (s.live) {
@@ -990,6 +1011,7 @@ function syncTabs() {
     $('tab-' + k).classList.toggle('open', !on && !!S.tabs[k]); // chấm: đang có log mở sẵn
   }
   syncSvc();
+  renderStats();
 }
 
 // nhớ bộ lọc + vị trí cuộn của phiên đang xem
@@ -1738,8 +1760,46 @@ async function saveSetup() {
   }
 }
 
-async function copyJson(text) {
-  try { await navigator.clipboard.writeText(text); toast('Đã copy JSON'); }
+// ---------- tính nhanh: bấm số trong JSON ----------
+let calcOp = '+';
+
+function renderCalc() {
+  const v = calc($('calc-q').value);
+  $('calc-r').textContent = v == null ? '= …' : '= ' + v.toLocaleString('vi-VN', { maximumFractionDigits: 10 });
+  $('calc-copy').disabled = v == null;
+}
+
+function onNumClick(e) {
+  const el = e.target.closest('.jn, .jnum');
+  if (!el || !getSelection().isCollapsed) return; // đang bôi đen để copy
+  const box = el.closest('.jmodal-card, #json-panel');
+  if (box.id === 'json-panel') setPin(true); // rê chuột qua log không làm mất JSON đang tính
+  box.append($('calc'));
+  $('calc').classList.remove('hidden');
+  const q = $('calc-q');
+  q.value = calcAppend(q.value, calcOp, el.textContent.replace(/"/g, ''));
+  q.scrollLeft = q.scrollWidth;
+  renderCalc();
+}
+
+function initCalc() {
+  for (const id of ['jp-body', 'jm-body', 'cmp-out']) $(id).addEventListener('click', onNumClick);
+  $('calc-q').addEventListener('input', renderCalc);
+  $('calc-op').querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+    calcOp = b.dataset.v;
+    setSegState($('calc-op'), calcOp);
+  }));
+  $('calc-copy').addEventListener('click', () => copyJson(String(calc($('calc-q').value)), 'Đã copy kết quả'));
+  $('calc-close').addEventListener('click', () => {
+    $('calc-q').value = '';
+    calcOp = '+';
+    setSegState($('calc-op'), calcOp);
+    $('calc').classList.add('hidden');
+  });
+}
+
+async function copyJson(text, done = 'Đã copy JSON') {
+  try { await navigator.clipboard.writeText(text); toast(done); }
   catch (_) { toast('Không copy được', true); }
 }
 
@@ -1761,6 +1821,7 @@ async function quitApp() {
 // ---------- events ----------
 function wire() {
   document.querySelectorAll('.find-box').forEach(initFind);
+  initCalc();
   // picker
   document.querySelectorAll('.quick').forEach((b) => b.addEventListener('click', () => setQuick(b.dataset.q)));
   $('btn-scan').addEventListener('click', () => doScan());

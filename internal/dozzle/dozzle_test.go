@@ -2,6 +2,7 @@ package dozzle
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -59,6 +60,29 @@ func TestLoginContainersAndStreamFallback(t *testing.T) {
 	}
 	if want := "a <b>|Exception\n\tat x"; strings.Join(got, "|") != want {
 		t.Fatalf("got %q want %q", strings.Join(got, "|"), want)
+	}
+}
+
+func TestTextStripsAutoLinks(t *testing.T) {
+	link := `<a href="http://w3.org/x?a=1&amp;b=2" target="_blank" rel="noopener noreferrer external">http://w3.org/x?a=1&amp;b=2</a>`
+	m, _ := json.Marshal([]map[string]string{{"m": `{&#34;u&#34;: &#34;` + link + ` ` + link + `&#34;,`}, {"m": `&#34;h&#34;: &#34;&lt;a href=\&#34;y\&#34;&gt;y&lt;/a&gt;&#34;}`}})
+	want := "{\"u\": \"http://w3.org/x?a=1&b=2 http://w3.org/x?a=1&b=2\",\n\"h\": \"<a href=\\\"y\\\">y</a>\"}"
+	if got := (logEvent{M: m}).text(); got != want || !json.Valid([]byte(got)) {
+		t.Fatalf("got %s\nwant %s", got, want)
+	}
+}
+
+func TestStats(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "event: containers-changed\ndata: []\n\nevent: container-stat\ndata: {\"id\":\"abc\",\"cpu\":12.5,\"memory\":1,\"memoryUsage\":1024}\n\n")
+	}))
+	defer srv.Close()
+	var got []Stat
+	if err := New(srv.URL, "", "").Stats(context.Background(), func(s Stat) { got = append(got, s) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != (Stat{ID: "abc", CPU: 12.5, MemoryUsage: 1024}) {
+		t.Fatalf("got %v", got)
 	}
 }
 

@@ -27,8 +27,54 @@ type liveFeed struct {
 	cancel   context.CancelFunc
 	lastSeen atomic.Int64 // unix giây của lần UI hỏi gần nhất
 	mu       sync.Mutex
-	status   string          // "đang stream N container" hoặc lỗi gần nhất
-	ix       *logs.FileIndex // index gần nhất — lần sau chỉ quét phần mới
+	status   string                      // "đang stream N container" hoặc lỗi gần nhất
+	ix       *logs.FileIndex             // index gần nhất — lần sau chỉ quét phần mới
+	cts      map[string]dozzle.Container // container đang stream, theo ID
+	stats    map[string]dozzle.Stat      // số đo mới nhất của từng container
+	statAt   time.Time
+}
+
+func (f *liveFeed) setContainers(cts []dozzle.Container) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cts, f.stats = map[string]dozzle.Container{}, map[string]dozzle.Stat{}
+	for _, c := range cts {
+		f.cts[c.ID] = c
+	}
+}
+
+func (f *liveFeed) addStat(s dozzle.Stat) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.cts[s.ID]; ok {
+		f.stats[s.ID] = s
+		f.statAt = time.Now()
+	}
+}
+
+// usage cộng CPU/RAM các replica; nil khi chưa có hoặc số đo đã cũ. Gọi khi đang giữ f.mu.
+func (f *liveFeed) usage() map[string]float64 {
+	if len(f.stats) == 0 || time.Since(f.statAt) > 15*time.Second {
+		return nil
+	}
+	var cpu, mem, cpuLimit, memLimit float64
+	cpuFree, memFree := false, false // có replica không giới hạn → tổng không có giới hạn
+	for id, s := range f.stats {
+		c := f.cts[id]
+		cpu += s.CPU
+		mem += s.MemoryUsage
+		cpuLimit += c.CPULimit
+		memLimit += c.MemoryLimit
+		cpuFree = cpuFree || c.CPULimit <= 0
+		memFree = memFree || c.MemoryLimit <= 0
+	}
+	if cpuFree {
+		cpuLimit = 0
+	}
+	if memFree {
+		memLimit = 0
+	}
+	return map[string]float64{"cpu": cpu, "cpuLimit": cpuLimit, "memoryUsage": mem, "memoryLimit": memLimit}
 }
 
 func (f *liveFeed) setStatus(s string) {
@@ -229,6 +275,16 @@ func (a *App) runLive(ctx context.Context, sid string, feed *liveFeed, c *dozzle
 		feed.setStatus(fmt.Sprintf("đang stream %d container", len(cts)))
 		log.Printf("[live] stream %s (%d container) từ %s", feed.name, len(cts), from.Format(time.RFC3339))
 		sctx, scancel := context.WithCancel(ctx)
+		feed.setContainers(cts)
+		go func() { // CPU/RAM chỉ để theo dõi: lỗi thì thử lại, không ảnh hưởng luồng log
+			for sctx.Err() == nil {
+				_ = c.Stats(sctx, feed.addStat)
+				select {
+				case <-sctx.Done():
+				case <-time.After(5 * time.Second):
+				}
+			}
+		}()
 		var wg sync.WaitGroup
 		for _, ct := range cts {
 			wg.Add(1)

@@ -728,7 +728,7 @@ func (a *App) handleSessionInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	if feed != nil {
 		feed.mu.Lock()
-		resp["live"] = map[string]string{"container": feed.name, "status": feed.status}
+		resp["live"] = map[string]any{"container": feed.name, "status": feed.status, "stats": feed.usage()}
 		feed.mu.Unlock()
 	}
 	writeJSON(w, 200, resp)
