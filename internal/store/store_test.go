@@ -172,3 +172,29 @@ func TestImportLocal(t *testing.T) {
 		t.Errorf("dir phải nằm trong imported/: %s", res.Dir)
 	}
 }
+
+// 2 bucket có archive trùng tên: không được mở nhầm log của nhau.
+func TestSameKeyInTwoBucketsStaysSeparate(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, err := os.ReadFile(makeSampleArchive(t, t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "2026-09-30/accountant_logs_2026-09-30_07-00.tar.gz"
+	long := strings.Repeat("b", 63)
+	a, b := CacheKey(long, key), CacheKey(long[:62]+"c", key)
+	resA, err := s.ExtractArchive(context.Background(), a, 1, strings.NewReader(string(archive)), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.HasManifest(a, 1) || s.HasManifest(b, 1) {
+		t.Fatal("cache của bucket này bị nhận là của bucket kia")
+	}
+	dirB, date, hour := s.ExtractDirForKey(b)
+	if dirB == resA.Dir || date != "2026-09-30" || hour != 7 {
+		t.Fatalf("dirB=%s date=%s hour=%d", dirB, date, hour)
+	}
+}

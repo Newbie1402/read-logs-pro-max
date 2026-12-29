@@ -53,7 +53,8 @@
 </div>
 
 <header>
-  <div class="brand">Log Viewer <span id="bucket-badge" class="badge hidden"></span></div>
+  <div class="brand">Log Viewer</div>
+  <select id="svc" class="badge hidden"></select>
   <nav class="tabs" aria-label="Nguồn log">
     <button id="tab-minio" title="Chuyển sang log theo ngày (MinIO)">Log theo ngày</button>
     <button id="tab-live" title="Chuyển sang log realtime (Dozzle)">Realtime</button>
@@ -324,6 +325,7 @@
 <div id="toast" class="hidden" role="status"></div>
 
 <script src="jsondiff.js"></script>
+<script src="jsontable.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
