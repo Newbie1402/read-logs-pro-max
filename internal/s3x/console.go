@@ -108,22 +108,29 @@ func NewConsoleClient(consoleBase, user, pass, bucket string) (*ConsoleClient, e
 	if err != nil {
 		return nil, err
 	}
-	c := &ConsoleClient{base: base, user: user, pass: pass, bucket: bucket, hc: &http.Client{Jar: jar}}
-	if err := c.login(); err != nil {
+	// transport riêng: kết nối lại sau khi máy ngủ không dùng nhầm kết nối TCP đã chết
+	hc := &http.Client{Jar: jar, Transport: http.DefaultTransport.(*http.Transport).Clone()}
+	c := &ConsoleClient{base: base, user: user, pass: pass, bucket: bucket, hc: hc}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := c.login(ctx); err != nil {
 		return nil, err
 	}
 	// xác minh session đọc được bucket
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
 	if _, err := c.ListBuckets(ctx); err != nil {
 		return nil, fmt.Errorf("đã đăng nhập console nhưng không đọc được danh sách bucket: %v", err)
 	}
 	return c, nil
 }
 
-func (c *ConsoleClient) login() error {
+func (c *ConsoleClient) login(ctx context.Context) error {
 	body, _ := json.Marshal(map[string]string{"accessKey": c.user, "secretKey": c.pass})
-	resp, err := c.hc.Post(c.base+"/api/v1/login", "application/json", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/api/v1/login", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.hc.Do(req)
 	if err != nil {
 		return fmt.Errorf("không kết nối được console %s: %v", c.base, err)
 	}
@@ -139,7 +146,7 @@ func (c *ConsoleClient) login() error {
 	}
 }
 
-// do: gọi API console; nếu session hết hạn (401) → đăng nhập lại và thử thêm 1 lần.
+// do: gọi API console; nếu session hết hạn (401, hoặc 403 ở Console mới) → đăng nhập lại và thử thêm 1 lần.
 func (c *ConsoleClient) do(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
 	doReq := func() (*http.Response, error) {
 		req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
@@ -153,13 +160,13 @@ func (c *ConsoleClient) do(ctx context.Context, method, path string, body io.Rea
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode == 401 {
+	if resp.StatusCode == 401 || resp.StatusCode == 403 {
 		io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
-		if lerr := c.login(); lerr != nil {
+		if lerr := c.login(ctx); lerr != nil {
 			return nil, fmt.Errorf("phiên console hết hạn và đăng nhập lại lỗi: %v", lerr)
 		}
-		resp, err = doReq()
+		return doReq()
 	}
 	return resp, nil
 }

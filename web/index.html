@@ -54,6 +54,11 @@
 
 <header>
   <div class="brand">Log Viewer <span id="bucket-badge" class="badge hidden"></span></div>
+  <nav class="tabs" aria-label="Nguồn log">
+    <button id="tab-minio" title="Chuyển sang log theo ngày (MinIO)">Log theo ngày</button>
+    <button id="tab-live" title="Chuyển sang log realtime (Dozzle)">Realtime</button>
+  </nav>
+  <span id="conn" class="conn busy" role="status">Đang kết nối MinIO…</span>
   <div class="spacer"></div>
   <button id="btn-import" title="Mở file .tar.gz đã tải sẵn trên máy">Mở file .tar.gz</button>
   <button id="btn-cache" title="Quản lý & dọn rác file log đã tải">Cache</button>
@@ -61,43 +66,60 @@
   <button id="btn-quit" class="danger" title="Đóng server local và thoát Log Viewer">Thoát</button>
 </header>
 
-<!-- CHỌN KHOẢNG THỜI GIAN -->
+<!-- MÀN HÌNH ĐẦU -->
 <section id="picker">
-  <div class="row wrap">
-    <label>Từ <input type="date" id="d-from"></label>
-    <label>Đến <input type="date" id="d-to"></label>
-    <span class="sep"></span>
-    <button class="quick" data-q="24h">24 giờ</button>
-    <button class="quick" data-q="7d">7 ngày</button>
-    <button class="quick" data-q="30d">30 ngày</button>
-    <span class="sep"></span>
-    <button id="btn-scan" class="primary">Quét</button>
-    <button id="btn-load" class="accent" disabled>Tải &amp; mở logs</button>
+  <div class="home">
+    <section class="home-card" aria-labelledby="home-minio">
+      <h2 id="home-minio">Log theo ngày</h2>
+      <p class="muted">Tải file log đã lưu trên MinIO. Dùng khi cần xem lại lỗi cũ.</p>
+      <div class="row wrap">
+        <label>Từ <input type="date" id="d-from"></label>
+        <label>Đến <input type="date" id="d-to"></label>
+      </div>
+      <div class="row wrap">
+        <span class="muted">Chọn nhanh</span>
+        <button class="quick" data-q="24h" disabled>24 giờ</button>
+        <button class="quick" data-q="7d" disabled>7 ngày</button>
+        <button class="quick" data-q="30d" disabled>30 ngày</button>
+      </div>
+      <div id="scan-summary" class="muted">Bấm <b>Quét</b> để xem có bao nhiêu file log trong khoảng này.</div>
+      <div id="progress" class="hidden">
+        <div class="pbar"><div id="pbar-fill"></div></div>
+        <div class="row spread">
+          <div id="pbar-text" class="muted"></div>
+          <button id="btn-cancel" class="danger small">Hủy</button>
+        </div>
+        <details id="pbar-errors" class="hidden"><summary>Lỗi (xem chi tiết)</summary><div id="pbar-error-list"></div></details>
+      </div>
+      <div class="row home-actions">
+        <button id="btn-scan" class="primary" disabled>Quét</button>
+        <button id="btn-load" class="accent" disabled>Tải &amp; mở logs</button>
+      </div>
+    </section>
+    <section class="home-card" aria-labelledby="home-live">
+      <h2 id="home-live">Realtime</h2>
+      <p class="muted">Xem log đang chạy, lấy trực tiếp từ Dozzle. Dùng khi log MinIO chưa có (chậm khoảng 1 tiếng).</p>
+      <p id="live-hint" class="hidden">Chưa cấu hình Dozzle. <button id="live-setup" class="small">Mở Cài đặt</button></p>
+      <div class="row">
+        <label class="grow">Container <select id="live-ct"><option value="">— bấm Quét —</option></select></label>
+        <button id="btn-live-scan" title="Lấy danh sách container bạn được phép xem trên Dozzle">Quét container</button>
+      </div>
+      <div class="row">
+        <label>Lấy lùi <input id="live-min" type="number" min="1" max="1440" value="90"> phút</label>
+      </div>
+      <div class="row home-actions">
+        <button id="btn-live" class="accent">Xem realtime</button>
+      </div>
+    </section>
     <input type="file" id="file-input" class="hidden">
-  </div>
-  <div class="row wrap live-row">
-    <b>Realtime (Dozzle)</b>
-    <label>Container <select id="live-ct"><option value="">— bấm Quét —</option></select></label>
-    <button id="btn-live-scan" title="Lấy danh sách container bạn được phép xem trên Dozzle">Quét container</button>
-    <label>Lấy lùi <input id="live-min" type="number" min="1" max="1440" value="90" style="width:70px"> phút</label>
-    <button id="btn-live" class="accent" title="Kéo log trực tiếp từ Dozzle — dùng khi log MinIO chưa có (chậm ~1 tiếng)">Xem realtime</button>
-  </div>
-  <div id="scan-summary" class="muted">Chọn khoảng thời gian (hoặc bấm nút nhanh) rồi bấm <b>Quét</b> để xem có bao nhiêu file log.</div>
-  <div id="progress" class="hidden">
-    <div class="pbar"><div id="pbar-fill"></div></div>
-    <div class="row spread">
-      <div id="pbar-text" class="muted"></div>
-      <button id="btn-cancel" class="danger small">Hủy</button>
-    </div>
-    <details id="pbar-errors" class="hidden"><summary>Lỗi (xem chi tiết)</summary><div id="pbar-error-list"></div></details>
   </div>
 </section>
 
 <!-- VIEWER -->
-<main id="viewer" class="hidden">
+<main id="viewer" class="hidden no-meta">
   <div class="toolbar">
-    <button id="btn-back" title="Quay lại chọn khoảng thời gian">← Chọn ngày</button>
-    <input id="search" aria-label="Tìm trong logs" placeholder="Tìm lỗi, traceId, API… (Enter)" title="AND · OR · \"cụm từ\" · -loại trừ · level:ERROR · thread:tomcat · logger:bank" spellcheck="false">
+    <button id="btn-back" title="Về màn hình đầu để chọn ngày hoặc container khác">← Trang chủ</button>
+    <input id="search" aria-label="Tìm trong logs" placeholder="Tìm lỗi, traceId, API… (Enter)" title="AND · OR · &quot;cụm từ&quot; · -loại trừ · level:ERROR · thread:tomcat · logger:bank" spellcheck="false">
     <button id="btn-advanced" title="Tạo nhiều điều kiện bằng các ô riêng">＋ Bộ lọc</button>
     <div class="chips" id="level-chips" title="Bấm để chọn nhiều level · giữ Shift để loại trừ">
       <button data-level="" class="on" title="Bỏ chọn level">Tất cả</button>
@@ -106,15 +128,21 @@
       <button data-level="INFO">INFO</button>
       <button data-level="DEBUG">DEBUG</button>
     </div>
-    <span class="sep"></span>
-    <button id="btn-wrap" title="Bật/tắt tự xuống dòng (Alt+Z / ⌥Z)">Ngắt dòng: <b>BẬT</b></button>
-    <button id="btn-tz" title="Đổi giữa giờ máy (UTC+7) và giờ gốc UTC">Giờ máy</button>
-    <button id="btn-end" title="Nhảy tới dòng cuối">Về cuối</button>
-    <button id="btn-follow" class="hidden" title="Tự kéo theo log mới nhất — cuộn lên để tạm dừng, cuộn xuống đáy hoặc bấm để tiếp">⏸ Tự kéo</button>
-    <label class="jumpl">Đến dòng <input id="jump-line" type="number" min="1" placeholder="#"></label>
-    <span id="jump-status" class="jump-status" aria-live="polite"></span>
-    <span class="spacer"></span>
-    <button id="btn-json" title="Bật/tắt khung xem JSON bên phải (rê chuột vào đoạn JSON để xem nhanh)">Khung JSON</button>
+    <div class="tool-right">
+      <button id="btn-end" title="Nhảy tới dòng cuối">Về cuối</button>
+      <button id="btn-follow" class="hidden" title="Tự kéo theo log mới nhất — cuộn lên để tạm dừng, cuộn xuống đáy hoặc bấm để tiếp">Tự kéo</button>
+      <button id="btn-compare" title="Mở khung so sánh 2 JSON — dán tay, hoặc chọn từ 2 dòng log">So sánh JSON</button>
+      <details id="view-menu" class="menu">
+        <summary>Hiển thị</summary>
+        <div class="menu-body">
+          <button id="btn-wrap" class="switch" title="Alt+Z / ⌥Z">Tự ngắt dòng</button>
+          <button id="btn-meta" class="switch">Cột Thread &amp; Logger</button>
+          <button id="btn-tz" class="switch" title="Tắt: hiển thị theo giờ máy">Giờ UTC</button>
+          <button id="btn-json" class="switch" title="Khung xem JSON bên phải (rê chuột vào đoạn JSON để xem nhanh)">Khung JSON bên phải</button>
+          <label class="jumpl">Đến dòng <input id="jump-line" type="number" min="1" placeholder="Số dòng, Enter"></label>
+        </div>
+      </details>
+    </div>
   </div>
   <section id="advanced-filter" class="hidden" aria-label="Bộ lọc nhiều điều kiện">
     <div class="advanced-head"><b>Bộ lọc nhiều điều kiện</b><span>Dòng đầu là A; các dòng sau chọn <b>AND = A và B</b> hoặc <b>OR = A hoặc B</b>, <b>IS NOT = bỏ qua dòng chứa B</b>.</span></div>
@@ -125,23 +153,25 @@
       <button id="btn-close-advanced" class="small">Đóng</button>
     </div>
   </section>
-  <div id="filter-bar" class="hidden">
-    <span class="filter-kicker">KẾT QUẢ TÌM</span>
-    <span id="filter-text"></span>
-    <span class="filter-hint">Bấm dòng để mở log tổng · AND · OR · &quot;cụm từ&quot; · -loại trừ · level:/thread:/logger:</span>
-    <button id="btn-export-filter" class="small" title="Tải toàn bộ kết quả lọc thành file .txt.gz">Xuất .txt.gz</button>
-    <button id="btn-clear-filter" class="small">Bỏ lọc, xem toàn bộ</button>
+  <div id="statusbar">
+    <div id="sess-info"></div>
+    <div id="filter-bar" class="hidden">
+      <span id="filter-text"></span>
+      <button id="btn-export-filter" class="small" title="Tải toàn bộ kết quả lọc thành file .txt.gz">Xuất .txt.gz</button>
+      <button id="btn-clear-filter" class="small">Bỏ lọc</button>
+    </div>
+    <span id="jump-status" class="jump-status" aria-live="polite"></span>
   </div>
-  <div id="sess-info" class="muted thin"></div>
   <div class="split">
     <div id="logpane">
       <div id="loghead-wrap">
         <div id="loghead">
+          <span></span>
           <span class="hd">Dòng<span class="grip" data-col="ln"></span></span>
           <span class="hd">Thời gian<span class="grip" data-col="ts"></span></span>
           <span class="hd">Level<span class="grip" data-col="lv"></span></span>
-          <span class="hd">Thread<span class="grip" data-col="th"></span></span>
-          <span class="hd">Logger<span class="grip" data-col="lg"></span></span>
+          <span class="hd hd-meta">Thread<span class="grip" data-col="th"></span></span>
+          <span class="hd hd-meta">Logger<span class="grip" data-col="lg"></span></span>
           <span class="hd">Nội dung</span>
         </div>
       </div>
@@ -158,10 +188,11 @@
           <button data-v="table">Bảng</button>
           <button data-v="json">JSON</button>
         </div>
-        <button id="jp-pin" title="Ghim panel (không đổi khi rê chuột qua đoạn khác)">Ghim</button>
+        <button id="jp-pin" aria-pressed="false" title="Giữ nguyên JSON này khi rê chuột qua đoạn khác">Ghim</button>
         <button id="jp-copy" title="Copy JSON gốc">Copy</button>
         <button id="jp-close" class="close-x">✕</button>
       </div>
+      <div class="find-box" data-find="jp"></div>
       <div id="jp-body"></div>
       <div class="jp-hint muted small">Rê chuột vào đoạn <code>{...}</code> để xem nhanh · <b>bấm</b> vào đoạn để mở popup · kéo mép cột ở header để đổi độ rộng</div>
     </aside>
@@ -182,7 +213,26 @@
       <button id="jm-copy">Copy</button>
       <button id="jm-close" class="close-x">✕</button>
     </div>
+    <div class="find-box" data-find="jm"></div>
     <div id="jm-body"></div>
+  </div>
+</div>
+
+<!-- SO SÁNH JSON -->
+<div id="modal-compare" class="overlay hidden">
+  <div class="jmodal-card cmp-card">
+    <div class="jmh">
+      <span class="jp-title">So sánh JSON</span>
+      <span id="cmp-msg" class="muted small" role="status"></span>
+      <span class="spacer"></span>
+      <div class="find-box" data-find="cmp"></div>
+      <button class="close-x" data-close="modal-compare" aria-label="Đóng">✕</button>
+    </div>
+    <div class="cmp-in">
+      <textarea id="cmp-a" aria-label="JSON bên trái" placeholder="Dán JSON thứ nhất" spellcheck="false"></textarea>
+      <textarea id="cmp-b" aria-label="JSON bên phải" placeholder="Dán JSON thứ hai" spellcheck="false"></textarea>
+    </div>
+    <div id="cmp-out"></div>
   </div>
 </div>
 
@@ -250,6 +300,7 @@
 
 <div id="toast" class="hidden"></div>
 
+<script src="jsondiff.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
