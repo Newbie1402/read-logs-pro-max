@@ -1,11 +1,14 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"readlogs/internal/config"
+	"readlogs/internal/s3x"
 )
 
 func TestHealthIsPublicWhenAppPasswordIsEnabled(t *testing.T) {
@@ -80,5 +83,33 @@ func TestLineDedupDropsRepeatedHeaderWithContinuation(t *testing.T) {
 	h3 := "2026-12-11T08:10:21.000Z  INFO 1 --- [a] [t1] x : third"
 	if got := d.filter(h3 + "\n\tat y"); got != h3+"\n\tat y" {
 		t.Fatalf("new header dropped: %q", got)
+	}
+}
+
+type fakeStorage struct {
+	s3x.StorageClient
+	err error
+}
+
+func (f fakeStorage) ListBuckets(context.Context) ([]string, error) { return nil, f.err }
+
+func TestCheckConnReconnectsOnlyWhenDropped(t *testing.T) {
+	calls := 0
+	s3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_, _ = w.Write([]byte(`<ListAllMyBucketsResult><Buckets></Buckets></ListAllMyBucketsResult>`))
+	}))
+	defer s3.Close()
+	app := &App{cfg: &config.Config{MinioURL: s3.URL, Username: "user", Password: "password"}}
+
+	app.client = fakeStorage{}
+	app.checkConn()
+	if calls != 0 {
+		t.Fatal("reconnected a healthy client")
+	}
+	app.client = fakeStorage{err: errors.New("dropped")}
+	app.checkConn()
+	if _, ok := app.client.(*s3x.Client); !ok || app.connecting || app.connErr != nil {
+		t.Fatalf("not reconnected: client=%T connecting=%v err=%v", app.client, app.connecting, app.connErr)
 	}
 }

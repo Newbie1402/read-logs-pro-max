@@ -17,16 +17,18 @@ Một file nhị phân duy nhất ~9 MB, không cần cài đặt gì thêm, RAM
 - Mở được cả file `.tar.gz` **đã tải sẵn trên máy**.
 
 ### Xem log
+- Hai tab **Log theo ngày** (MinIO) và **Realtime** (Dozzle) trên đầu trang: bấm để chuyển qua lại, mỗi bên giữ nguyên bộ lọc và vị trí đang đọc.
 - Chọn khoảng ngày + nút nhanh **24 giờ / 7 ngày / 30 ngày** → Quét → Tải & mở. File gộp theo đúng thứ tự thời gian.
 - Trình đọc **virtualized** — vài triệu dòng vẫn cuộn mượt (chỉ render phần đang nhìn).
 - **Tự xuống dòng** bật/tắt (như Option+Z trong VSCode) — phím tắt `Alt+Z` / `⌥Z`.
 - **Giờ hiển thị theo giờ máy (UTC+7)** hoặc UTC gốc, đổi 1 bấm.
-- Level tô màu: ERROR / WARN / INFO / DEBUG; dòng ERROR có nền gợn đỏ nhẹ.
+- Cột **Thread** và **Logger** ẩn mặc định cho rộng chỗ đọc, bật lại trong menu **Hiển thị** (app nhớ lựa chọn).
+- Level có vạch màu ở đầu dòng: ERROR / WARN / INFO / DEBUG; dòng ERROR có nền gợn đỏ nhẹ.
 - Stack trace / exception được gộp vào đúng dòng log cha.
 - **Kéo giãn từng cột** (thời gian, thread, logger…) — độ rộng được ghi nhớ.
 - **Tìm kiếm nhiều điều kiện** không phân biệt hoa thường + lọc theo level, từ khớp được **tô nổi** ngay trong dòng. Hỗ trợ `AND` ngầm định, `OR`, cụm từ trong dấu ngoặc kép, loại trừ bằng `-`, và field `level:`, `thread:`, `logger:`. Ví dụ: `/seat OR /issue` hoặc `timeout level:ERROR thread:tomcat -health`. Truy vấn văn bản thuần nhiều từ vẫn được giữ như một cụm liên tục để tương thích.
 - Có thể chọn nhiều level cùng lúc (ví dụ `ERROR` + `WARN`); giữ **Shift** khi bấm level để loại trừ level đó.
-- Bấm một kết quả search sẽ mở đúng dòng đó trong log tổng; dòng đích được căn giữa và tô sáng để đọc thêm context trước/sau.
+- Bấm **biểu tượng con mắt** ở đầu kết quả search để mở đúng dòng đó trong log tổng (bấm vào nội dung không nhảy nữa, bôi đen copy thoải mái); dòng đích được căn giữa và tô sáng để đọc thêm context trước/sau.
 - Khi đang lọc, bấm **Xuất .txt.gz** để tải toàn bộ kết quả thành file text nén, tiện gửi cho người khác xem.
 - **Nhảy tới dòng #** bất kỳ, nút Về cuối, copy nguyên dòng bằng cách bấm vào số dòng.
 
@@ -34,7 +36,9 @@ Một file nhị phân duy nhất ~9 MB, không cần cài đặt gì thêm, RAM
 - **Rê chuột** vào đoạn `{...}` → xem nhanh ở panel bên phải.
 - **Bấm** vào đoạn → mở **popup** giữa màn hình.
 - 2 chế độ xem **Bảng** (khóa/giá trị) hoặc **JSON** (format có màu) — lựa chọn được ghi nhớ.
-- Ghim panel, copy JSON gốc.
+- **Tìm trong JSON** ở cả khung bên phải lẫn popup: gõ tên trường, `Enter` / `Shift+Enter` để tới chỗ sau / trước.
+- Ghim panel (đang tìm thì tự ghim), copy JSON gốc.
+- **So sánh 2 JSON**: bấm nút mũi tên hai chiều ở dòng thứ nhất rồi dòng thứ hai (hoặc mở **So sánh JSON** trên thanh công cụ và dán tay); chỗ khác giá trị, thiếu, thừa được tô màu.
 
 ### Quản lý bộ nhớ
 - **Stream từ MinIO, giải nén trực tiếp** — mặc định không lưu file `.tar.gz` về đĩa, chỉ giữ log đã giải nén trong thư mục cache.
@@ -105,6 +109,8 @@ Trong mỗi archive có thể chứa file `.log` và file `.gz` (log rotate) ở
 | `Ctrl/Cmd+F` | Focus ô tìm kiếm |
 | `Esc` | Đóng modal / popup |
 | Bấm **số dòng** | Copy nguyên dòng log |
+| Bấm **con mắt** (khi đang lọc) | Mở dòng đó trong log tổng |
+| Bấm **mũi tên hai chiều** ở 2 dòng | So sánh JSON của 2 dòng |
 | Bấm vào đoạn `{...}` | Mở popup JSON |
 | Rê chuột vào `{...}` | Xem nhanh JSON ở panel phải |
 | Kéo mép cột ở header | Đổi độ rộng cột |

@@ -38,6 +38,9 @@ jobs:
       - name: Test
         run: go test -race ./...
 
+      - name: Test UI
+        run: node --test test/*.test.js
+
       - name: Vet
         run: go vet ./...
 

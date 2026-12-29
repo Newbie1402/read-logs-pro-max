@@ -68,6 +68,7 @@ const S = {
   scanFromHour: null,
   scanToHour: null,
   jobTimer: 0,
+  tabs: { minio: null, live: null }, // phiên + vị trí đang xem của từng nguồn log
   session: null,     // {id,total,files,fileCount,totalBytes}
   entries: new Map(), // globalIdx -> entry (chế độ all)
   fetching: new Set(),
@@ -85,9 +86,12 @@ const S = {
   q: '',             // từ khóa đang lọc (để highlight)
   jview: null,       // null = tự chọn (bảng cho object phẳng, json cho lồng nhau)
   panelDismissed: false,
-  pinned: null,      // {el}
+  pinned: null,      // đoạn JSON đang ghim ở khung bên phải
+  jsonEl: null,      // đoạn JSON đang hiện ở khung bên phải
   currentJson: '',
+  modalJson: '',     // JSON trong popup
   pendingJump: null,
+  cmpFirst: null,    // JSON đã chọn làm bên trái, chờ chọn dòng thứ hai
   colw: null,        // {ln,ts,lv,th,lg}
   scaleK: 1,         // hệ số co chiều cao khi quá ~20M px (tránh giới hạn trình duyệt)
   segStart: 0,       // đoạn đang xem — viewport chia nhỏ session thành các đoạn SEG entry
@@ -96,13 +100,13 @@ const S = {
 const SEG = 300000; // số entry tối đa mỗi đoạn (giữ chiều cao scroll < ~14M px, an toàn mọi trình duyệt)
 
 // ---------- độ rộng cột ----------
-const COL_MIN = { ln: 34, ts: 80, lv: 34, th: 56, lg: 56 };
+const COL_MIN = { ln: 34, ts: 80, lv: 46, th: 56, lg: 56 };
 const COL_MAX = { ln: 140, ts: 320, lv: 120, th: 600, lg: 800 };
 
 function loadColW() {
   try {
     const w = JSON.parse(localStorage.getItem('lv-colw') || 'null');
-    if (w && ['ln', 'ts', 'lv', 'th', 'lg'].every((k) => typeof w[k] === 'number')) return w;
+    if (w && ['ln', 'ts', 'lv', 'th', 'lg'].every((k) => typeof w[k] === 'number')) { w.lv = Math.max(w.lv, COL_MIN.lv); return w; }
   } catch (_) { /* ignore */ }
   return null;
 }
@@ -118,7 +122,7 @@ function applyColW() {
 }
 
 function initColumns() {
-  S.colw = loadColW() || { ln: 64, ts: 128, lv: 50, th: 180, lg: 220 };
+  S.colw = loadColW() || { ln: 48, ts: 128, lv: 50, th: 180, lg: 220 };
   applyColW();
   document.querySelectorAll('#loghead .grip').forEach((grip) => {
     grip.addEventListener('mousedown', (e) => {
@@ -324,8 +328,10 @@ function fetchWindow(i, firstMissing) {
   const count = end - from;
   if (count <= 0 || S.fetching.has(from)) return;
   S.fetching.add(from);
+  const sid = S.session.id;
   api(`/api/session/${S.session.id}/entries?from=${from}&count=${count}`)
     .then((r) => {
+      if (!S.session || S.session.id !== sid) return; // đã chuyển sang phiên khác
       for (const e of r.entries) S.entries.set(e.i, e);
       // dọn RAM khi cache phình
       if (S.entries.size > 60000) {
@@ -471,22 +477,32 @@ function span(cls, text, title) {
   return s;
 }
 
+const ICON_EYE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const ICON_CMP = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3 4 7l4 4M4 7h16M16 21l4-4-4-4M20 17H4"/></svg>';
+
+function actBtn(act, title, icon) {
+  const b = document.createElement('button');
+  b.dataset.act = act;
+  b.title = title;
+  b.setAttribute('aria-label', title);
+  b.innerHTML = icon;
+  return b;
+}
+
 function buildEntryEl(e, pos, orig) {
   const d = document.createElement('div');
-  d.className = 'entry';
+  d.className = 'entry lv-' + (e.lv || 'NONE');
   d.dataset.pos = pos;
   d.dataset.orig = orig;
   if (S.mode === 'filter') {
     d.classList.add('search-hit');
-    d.title = 'Bấm để mở dòng này trong log tổng';
-    d.setAttribute('role', 'button');
-    d.setAttribute('tabindex', '0');
   }
-  d.appendChild(span(
-    'c-ln',
-    String((orig != null ? orig : pos) + 1),
-    S.mode === 'filter' ? 'Bấm để mở dòng này trong log tổng' : 'Bấm để copy nguyên dòng log',
-  ));
+  const chunks = jsonChunks(e.m);
+  const act = span('c-act', '');
+  if (S.mode === 'filter') act.appendChild(actBtn('goto', 'Xem dòng này trong log tổng', ICON_EYE));
+  if (chunks.length) act.appendChild(actBtn('cmp', 'So sánh JSON của dòng này với dòng khác', ICON_CMP));
+  d.appendChild(act);
+  d.appendChild(span('c-ln', String((orig != null ? orig : pos) + 1), 'Bấm để copy nguyên dòng log'));
   if (e.ts) {
     const ts = document.createElement('span');
     ts.className = 'c-ts';
@@ -503,7 +519,7 @@ function buildEntryEl(e, pos, orig) {
   d.appendChild(span('c-lg', e.lg || '', e.lg || ''));
   const msg = document.createElement('span');
   msg.className = 'c-msg';
-  fillMsg(msg, e.m || '');
+  fillMsg(msg, e.m || '', chunks);
   d.appendChild(msg);
   return d;
 }
@@ -550,8 +566,7 @@ function isJson(s) {
   } catch (_) { return false; }
 }
 
-function fillMsg(el, text) {
-  const chunks = jsonChunks(text);
+function fillMsg(el, text, chunks) {
   const q = (S.mode === 'filter' && S.q) ? S.q : '';
   if (!chunks.length) { appendHighlighted(el, text, q); return; }
   let pos = 0;
@@ -640,6 +655,9 @@ function setSegState(segEl, view) {
 
 function renderJsonInto(el, text) {
   el.innerHTML = renderJsonBody(text, currentJsonView(text));
+  const p = el.id === 'jm-body' ? 'jm' : 'jp'; // giữ từ đang tìm khi đổi JSON / đổi kiểu xem
+  findIn(p);
+  if ($(p + '-q').value.trim()) stepFind(p, 1);
 }
 
 function renderJsonBody(text, view) {
@@ -659,7 +677,8 @@ function renderJsonBody(text, view) {
       return h + '</table>';
     }
   }
-  return colorJson(JSON.stringify(v, null, 2));
+  // mỗi dòng 1 khối để đánh dấu được dòng khớp khi tìm
+  return colorJson(JSON.stringify(v, null, 2)).split('\n').map((l) => `<div class="jl">${l}</div>`).join('');
 }
 
 // hover: chỉ cập nhật panel khi panel đang mở (hoặc chưa từng bị tắt)
@@ -669,8 +688,8 @@ function hoverJson(text, el) {
 }
 
 function showJson(text, el) {
-  if (S.pinned && S.pinned.el !== el) return;
   S.currentJson = text;
+  S.jsonEl = el;
   const panel = $('json-panel');
   panel.classList.remove('hidden');
   S.panelDismissed = false;
@@ -681,7 +700,7 @@ function showJson(text, el) {
 
 // click vào đoạn JSON → popup modal
 function openJsonModal(text) {
-  S.currentJson = text;
+  S.modalJson = text;
   $('jmodal').classList.remove('hidden');
   $('jm-size').textContent = fmtBytes(text.length) + ' · ' + text.length + ' ký tự';
   setSegState($('jm-seg'), currentJsonView(text));
@@ -690,16 +709,106 @@ function openJsonModal(text) {
 
 function closeJsonModal() { $('jmodal').classList.add('hidden'); }
 
-function togglePin(el) {
-  if (S.pinned && S.pinned.el === el) { unpin(); return; }
-  unpin();
-  S.pinned = { el };
-  el.classList.add('jch-pinned');
-  showJson(el.dataset.json, el);
+// ---------- so sánh 2 JSON ----------
+// lần bấm đầu giữ lại bên trái, lần thứ hai mở khung so sánh
+function pickCompare(text) {
+  if (S.cmpFirst == null) {
+    setCmpFirst(text);
+    toast('Đã chọn JSON thứ nhất — bấm nút so sánh ở dòng thứ hai');
+    return;
+  }
+  openCompare(S.cmpFirst, text);
 }
 
-function unpin() {
-  if (S.pinned) { S.pinned.el.classList.remove('jch-pinned'); S.pinned = null; }
+function setCmpFirst(text) {
+  S.cmpFirst = text;
+  $('btn-compare').textContent = text == null ? 'So sánh JSON' : 'Đã chọn 1/2';
+  $('btn-compare').classList.toggle('on', text != null);
+}
+
+function openCompare(a, b) {
+  setCmpFirst(null);
+  const pretty = (t) => { try { return JSON.stringify(parseJsonExact(t), null, 2); } catch (_) { return t; } };
+  $('cmp-q').value = '';
+  if (a != null) { $('cmp-a').value = pretty(a); $('cmp-b').value = b ? pretty(b) : ''; }
+  $('modal-compare').classList.remove('hidden');
+  renderCompare();
+  const first = $('cmp-out').querySelector('.chg, .del, .add');
+  if (first) first.scrollIntoView({ block: 'center' });
+}
+
+function renderCompare() {
+  const out = $('cmp-out'), msg = $('cmp-msg');
+  out.innerHTML = '';
+  findIn('cmp'); // xóa số đếm cũ nếu JSON không hợp lệ
+  const vals = [];
+  for (const [id, name] of [['cmp-a', 'bên trái'], ['cmp-b', 'bên phải']]) {
+    const t = $(id).value.trim();
+    if (!t) { msg.textContent = 'Cần đủ 2 JSON để so sánh'; return; }
+    try { vals.push(parseJsonExact(t)); }
+    catch (err) { msg.textContent = `JSON ${name} không hợp lệ: ${err.message}`; return; }
+  }
+  const rows = diffJson(vals[0], vals[1]);
+  const n = rows.filter((r) => r[2]).length;
+  msg.textContent = n ? `${n} dòng khác nhau · vàng: khác giá trị · đỏ: chỉ có bên trái · xanh: chỉ có bên phải` : 'Hai JSON giống nhau';
+  out.innerHTML = '<table>' + rows.map(([l, r, k]) =>
+    `<tr class="${k}"><td>${colorJson(l || '')}</td><td>${colorJson(r || '')}</td></tr>`).join('') + '</table>';
+  findIn('cmp');
+}
+
+// ---------- tìm trong JSON: khung bên phải (jp), popup (jm), khung so sánh (cmp) ----------
+const FIND_BODY = { jp: 'jp-body', jm: 'jm-body', cmp: 'cmp-out' };
+
+function initFind(box) {
+  const p = box.dataset.find;
+  box.innerHTML = `<button id="${p}-find" title="Tìm trong JSON (Ctrl/Cmd+F)" aria-label="Tìm trong JSON"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-5-5"/></svg></button>
+    <input id="${p}-q" aria-label="Từ cần tìm trong JSON" placeholder="Tìm trường, vd: total" title="Enter: chỗ tiếp theo · Shift+Enter: chỗ trước" spellcheck="false">
+    <span id="${p}-n" class="muted small" role="status"></span>
+    <button id="${p}-prev" title="Chỗ trước (Shift+Enter)" aria-label="Chỗ trước">↑</button>
+    <button id="${p}-next" title="Chỗ tiếp theo (Enter)" aria-label="Chỗ tiếp theo">↓</button>`;
+  $(p + '-q').addEventListener('input', () => {
+    // đang tìm trong khung bên phải thì tự ghim, rê chuột qua log không làm mất JSON
+    if (p === 'jp' && $('jp-q').value.trim() && S.currentJson) setPin(true);
+    findIn(p);
+    stepFind(p, 1);
+  });
+  $(p + '-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') stepFind(p, e.shiftKey ? -1 : 1); });
+  $(p + '-find').addEventListener('click', () => $(p + '-q').focus());
+  $(p + '-prev').addEventListener('click', () => stepFind(p, -1));
+  $(p + '-next').addEventListener('click', () => stepFind(p, 1));
+}
+
+// đánh dấu các dòng có chứa từ cần tìm (không phân biệt hoa thường)
+function findIn(p) {
+  const q = $(p + '-q').value.trim().toLowerCase();
+  const body = $(FIND_BODY[p]);
+  body.querySelectorAll('.cur').forEach((el) => el.classList.remove('cur'));
+  body.querySelectorAll('td, .jl').forEach((el) =>
+    el.classList.toggle('hit', q !== '' && el.textContent.toLowerCase().includes(q)));
+  stepFind(p, 0);
+}
+
+// step: 1 = chỗ tiếp theo, -1 = chỗ trước, 0 = chỉ cập nhật số đếm
+function stepFind(p, step) {
+  const hits = [...$(FIND_BODY[p]).querySelectorAll('tr:has(td.hit), .jl.hit')];
+  let i = hits.findIndex((el) => el.classList.contains('cur'));
+  if (step && hits.length) {
+    if (i >= 0) hits[i].classList.remove('cur');
+    i = i < 0 ? (step > 0 ? 0 : hits.length - 1) : (i + step + hits.length) % hits.length;
+    hits[i].classList.add('cur');
+    hits[i].scrollIntoView({ block: 'center' });
+  }
+  $(p + '-n').textContent = $(p + '-q').value.trim() ? `${i + 1}/${hits.length}` : '';
+}
+
+// ghim: giữ nguyên JSON trong khung bên phải khi rê chuột qua đoạn khác
+function setPin(on) {
+  if (S.pinned) S.pinned.classList.remove('jch-pinned');
+  S.pinned = on ? S.jsonEl : null;
+  if (S.pinned) S.pinned.classList.add('jch-pinned');
+  $('jp-pin').textContent = on ? 'Bỏ ghim' : 'Ghim';
+  $('jp-pin').classList.toggle('on', on);
+  $('jp-pin').setAttribute('aria-pressed', on);
 }
 
 // ---------- session / mode ----------
@@ -719,13 +828,20 @@ function applyWrap() {
   const vp = $('viewport');
   vp.classList.toggle('nowrap', !S.wrap);
   vp.classList.toggle('wrap', S.wrap);
-  $('btn-wrap').innerHTML = '↵ Ngắt dòng: <b>' + (S.wrap ? 'BẬT' : 'TẮT') + '</b>';
+  $('btn-wrap').setAttribute('aria-pressed', S.wrap);
   localStorage.setItem('lv-wrap', S.wrap ? '1' : '0');
   resetViewData(true);
 }
 
+function applyMeta(on) {
+  $('viewer').classList.toggle('no-meta', !on);
+  $('btn-meta').setAttribute('aria-pressed', on);
+  localStorage.setItem('lv-meta', on ? '1' : '0');
+  resetViewData(true);
+}
+
 function applyTz() {
-  $('btn-tz').innerHTML = S.localTime ? '🌍 Giờ máy' : '🌐 UTC';
+  $('btn-tz').setAttribute('aria-pressed', !S.localTime);
   localStorage.setItem('lv-tz', S.localTime ? '1' : '0');
   for (const [, blk] of S.blocks) blk.filled = false;
   resetViewData(true);
@@ -735,7 +851,7 @@ function updateSessInfo() {
   const s = S.session;
   if (!s) { $('sess-info').textContent = ''; return; }
   if (s.live) {
-    $('sess-info').textContent = `🔴 LIVE · ${s.live.container} · ${s.live.status} · ${s.total.toLocaleString('vi-VN')} dòng (${fmtBytes(s.totalBytes)})`;
+    $('sess-info').textContent = `LIVE · ${s.live.container} · ${s.live.status} · ${s.total.toLocaleString('vi-VN')} dòng (${fmtBytes(s.totalBytes)})`;
     return;
   }
   const dates = [...new Set((s.files || []).map((f) => f.date))].filter((d) => d !== 'imported');
@@ -750,7 +866,16 @@ function updateSessInfo() {
 
 async function openSession(id) {
   const info = await api(`/api/session/${id}/info`);
+  saveView();
+  const kind = kindOf(info);
+  const old = S.tabs[kind];
+  if (old && old.id !== id) {
+    if (kind === 'live') api(`/api/session/${old.id}`, { method: 'DELETE' }).catch(() => {});
+    S.tabs[kind] = null;
+  }
+  S.tabs[kind] = S.tabs[kind] || { id };
   S.session = info;
+  S.pendingJump = null;
   S.mode = 'all';
   $('viewport').classList.remove('is-filter');
   S.segStart = 0;
@@ -768,9 +893,74 @@ async function openSession(id) {
   location.hash = 'session=' + id;
   clearInterval(S.liveTimer);
   $('btn-follow').classList.toggle('hidden', !info.live);
+  $('btn-end').classList.toggle('hidden', !!info.live); // log realtime: nút Tự kéo đã kiêm việc về cuối
   if (info.live) S.liveTimer = setInterval(livePoll, 2000);
   setFollow(!!info.live);
+  syncTabs();
 }
+
+// ---------- chuyển nhanh MinIO / Realtime ----------
+function kindOf(info) { return info.live ? 'live' : 'minio'; }
+
+function syncTabs() {
+  for (const k of ['minio', 'live']) {
+    const on = !!S.session && kindOf(S.session) === k;
+    $('tab-' + k).setAttribute('aria-current', on);
+    $('tab-' + k).classList.toggle('open', !on && !!S.tabs[k]); // chấm: đang có log mở sẵn
+  }
+}
+
+// nhớ bộ lọc + vị trí cuộn của phiên đang xem
+function saveView() {
+  if (!S.session) return;
+  S.tabs[kindOf(S.session)] = {
+    id: S.session.id, q: $('search').value, level: S.level, mode: S.mode,
+    seg: S.segStart, heights: S.heights, top: $('viewport').scrollTop, follow: S.follow,
+  };
+}
+
+async function restoreView(v) {
+  if (v.top == null) return;
+  $('search').value = v.q;
+  S.level = v.level;
+  updateLevelChips(v.level);
+  if (v.mode === 'filter') await doSearch();
+  if (!S.session || S.session.id !== v.id) return;
+  if (v.follow) return; // realtime đang tự kéo: cứ bám cuối
+  setFollow(false);
+  if (S.mode === 'all') setSegment(v.seg);
+  S.heights = S.heights.map((h, i) => v.heights[i] || h);
+  S.offsetsDirty = true;
+  ensureOffsets();
+  $('viewport').scrollTop = v.top;
+  scheduleRender();
+}
+
+async function switchTab(kind) {
+  if (S.session && kindOf(S.session) === kind) return;
+  const v = S.tabs[kind];
+  if (v) {
+    try {
+      await openSession(v.id);
+      await restoreView(v);
+      return;
+    } catch (_) {
+      S.tabs[kind] = null; // server đã đóng phiên này
+      syncTabs();
+    }
+  }
+  if (kind === 'live' && S.session && $('live-ct').value) { startLive(); return; }
+  backToPicker();
+  $(kind === 'live' ? 'live-ct' : 'd-from').focus();
+}
+
+// server tự đóng luồng realtime nếu 2 phút không ai hỏi → giữ nhịp khi đang ở tab khác
+setInterval(() => {
+  const v = S.tabs.live;
+  if (v && !(S.session && S.session.id === v.id)) {
+    api(`/api/session/${v.id}/info`).catch(() => { if (S.tabs.live === v) { S.tabs.live = null; syncTabs(); } });
+  }
+}, 30000);
 
 function gotoEnd() {
   if (S.session && S.session.live) {
@@ -789,7 +979,7 @@ function setFollow(on) {
   S.follow = on;
   const b = $('btn-follow');
   b.classList.toggle('on', on);
-  b.textContent = on ? '▶ Đang tự kéo' : '⏸ Tạm dừng — bấm để tự kéo';
+  b.textContent = on ? 'Đang tự kéo' : 'Tự kéo';
   if (on) scheduleRender();
 }
 
@@ -883,10 +1073,9 @@ function filterLabel(r, q, level) {
 
 function backToPicker() {
   clearInterval(S.liveTimer);
-  if (S.session && S.session.live) {
-    api(`/api/session/${S.session.id}`, { method: 'DELETE' }).catch(() => {});
-    S.session = null;
-  }
+  saveView();
+  S.session = null;
+  syncTabs();
   $('viewer').classList.add('hidden');
   $('picker').classList.remove('hidden');
   location.hash = '';
@@ -906,7 +1095,7 @@ async function doScan() {
     summary.innerHTML = r.count
       ? `Tìm thấy <b>${r.count}</b> file log · tổng <b>${fmtBytes(r.totalSize)}</b>` +
         (cached ? ` · <b>${cached}</b> file đã có trong cache (miễn tải lại)` : '') +
-        ' — bấm <b>⬇ Tải &amp; mở logs</b>'
+        ' — bấm <b>Tải &amp; mở logs</b>'
       : 'Không có file log nào trong khoảng này.';
     $('btn-load').disabled = r.count === 0;
   } catch (err) {
@@ -959,7 +1148,7 @@ function pollJob(id) {
     $('pbar-fill').style.width = Math.min(100, pct) + '%';
     const cur = j.current ? j.current.split('/').pop() : '';
     $('pbar-text').textContent =
-      (j.phase === 'index' ? '📝 Đang đánh chỉ mục…' : `⬇ Đang tải & giải nén ${j.done}/${j.total}`) +
+      (j.phase === 'index' ? 'Đang đánh chỉ mục…' : `Đang tải & giải nén ${j.done}/${j.total}`) +
       ` · ${fmtBytes(j.bytesDone)}/${fmtBytes(j.bytesTotal)}` + (cur ? ` · ${cur}` : '');
     if (j.errors && j.errors.length) {
       $('pbar-errors').classList.remove('hidden');
@@ -968,9 +1157,13 @@ function pollJob(id) {
     if (j.status !== 'running') {
       clearInterval(S.jobTimer);
       if (j.status === 'done') {
-        $('pbar-text').textContent = '✅ Xong!';
+        $('pbar-text').textContent = 'Xong!';
         setTimeout(() => $('progress').classList.add('hidden'), 800);
-        openSession(j.sessionId).catch((e) => toast(e.message, true));
+        if (S.session) { // đang xem log khác: không giật màn hình, chỉ báo
+          S.tabs.minio = { id: j.sessionId };
+          syncTabs();
+          toast('Đã tải xong — bấm tab Log theo ngày để xem');
+        } else openSession(j.sessionId).catch((e) => toast(e.message, true));
       } else if (j.status === 'canceled') {
         toast('Đã hủy tải');
         $('progress').classList.add('hidden');
@@ -991,8 +1184,10 @@ async function doSearch() {
   fb.classList.remove('hidden');
   $('filter-text').textContent = 'Đang tìm…';
   try {
+    const sid = S.session.id;
     const max = S.session.live ? 100000 : 20000;
     const r = await api(`/api/session/${S.session.id}/search?q=${encodeURIComponent(q)}&level=${encodeURIComponent(level)}&max=${max}`);
+    if (!S.session || S.session.id !== sid) return; // đã chuyển sang phiên khác
     S.mode = 'filter';
     $('viewport').classList.add('is-filter');
     S.filterEntries = r.matches;
@@ -1173,6 +1368,7 @@ async function saveSettings() {
     const st = await api('/api/state');
     S.cfg = st.config;
     updateBucketBadge();
+    updateLiveHint();
     if (S.cfg.dozzleUrl) loadLiveContainers(true);
     setTimeout(() => { $('modal-settings').classList.add('hidden'); }, 700);
   } catch (err) {
@@ -1255,6 +1451,10 @@ async function afterConfigSaved(r) {
   }
 }
 
+function updateLiveHint() {
+  $('live-hint').classList.toggle('hidden', !!S.cfg.dozzleUrl);
+}
+
 function updateBucketBadge() {
   if (S.cfg.bucket) { $('bucket-badge').textContent = S.cfg.bucket; $('bucket-badge').classList.remove('hidden'); }
   else { $('bucket-badge').classList.add('hidden'); }
@@ -1287,8 +1487,8 @@ async function saveSetup() {
   }
 }
 
-async function copyJson() {
-  try { await navigator.clipboard.writeText(S.currentJson); toast('Đã copy JSON'); }
+async function copyJson(text) {
+  try { await navigator.clipboard.writeText(text); toast('Đã copy JSON'); }
   catch (_) { toast('Không copy được', true); }
 }
 
@@ -1309,6 +1509,7 @@ async function quitApp() {
 
 // ---------- events ----------
 function wire() {
+  document.querySelectorAll('.find-box').forEach(initFind);
   // picker
   document.querySelectorAll('.quick').forEach((b) => b.addEventListener('click', () => setQuick(b.dataset.q)));
   $('btn-scan').addEventListener('click', doScan);
@@ -1319,10 +1520,14 @@ function wire() {
 
   // viewer toolbar
   $('btn-back').addEventListener('click', backToPicker);
+  $('tab-minio').addEventListener('click', () => switchTab('minio'));
+  $('tab-live').addEventListener('click', () => switchTab('live'));
+  $('live-setup').addEventListener('click', openSettings);
   $('btn-end').addEventListener('click', gotoEnd);
   $('btn-live').addEventListener('click', startLive);
   $('btn-live-scan').addEventListener('click', () => loadLiveContainers(false));
   $('btn-wrap').addEventListener('click', () => { S.wrap = !S.wrap; applyWrap(); });
+  $('btn-meta').addEventListener('click', () => applyMeta($('viewer').classList.contains('no-meta')));
   $('btn-tz').addEventListener('click', () => { S.localTime = !S.localTime; applyTz(); });
   $('btn-clear-filter').addEventListener('click', clearFilter);
   $('btn-export-filter').addEventListener('click', exportFilteredLogs);
@@ -1366,8 +1571,20 @@ function wire() {
     if (ch) hoverJson(ch.dataset.json, ch);
   });
   vp.addEventListener('click', async (e) => {
+    const btn = e.target.closest('.c-act button');
+    if (btn) {
+      const row = btn.closest('.entry');
+      if (btn.dataset.act === 'goto') gotoPos(+row.dataset.orig);
+      else {
+        // dòng có nhiều đoạn JSON: lấy đoạn dài nhất
+        const texts = [...row.querySelectorAll('.jch')].map((x) => x.dataset.json);
+        pickCompare(texts.reduce((a, b) => (b.length > a.length ? b : a)));
+      }
+      return;
+    }
     const jch = e.target.closest && e.target.closest('.jch');
     if (jch) {
+      if (!getSelection().isCollapsed) return; // đang bôi đen để copy, không bật popup
       // click = mở popup JSON (chủ động, không tự bật/tắt theo chuột)
       openJsonModal(jch.dataset.json);
       return;
@@ -1375,10 +1592,6 @@ function wire() {
     const ln = e.target.closest && e.target.closest('.c-ln');
     if (ln) {
       const entry = ln.closest('.entry');
-      if (S.mode === 'filter') {
-        gotoPos(+entry.dataset.orig);
-        return;
-      }
       const pos = +entry.dataset.pos;
       const eData = entryAt(pos);
       const raw = eData ? (eData.raw || eData.m) : '';
@@ -1387,29 +1600,17 @@ function wire() {
       return;
     }
     const entry = e.target.closest && e.target.closest('.entry');
-    if (!entry) return;
-    if (S.mode === 'filter') {
-      gotoPos(+entry.dataset.orig);
-      return;
-    }
-    selectEntry(entry);
-  });
-  vp.addEventListener('keydown', (e) => {
-    if ((e.key !== 'Enter' && e.key !== ' ') || !e.target.closest('.entry')) return;
-    e.preventDefault();
-    const entry = e.target.closest('.entry');
-    if (S.mode === 'filter') gotoPos(+entry.dataset.orig);
-    else selectEntry(entry);
+    if (entry) selectEntry(entry);
   });
 
   // json panel
   $('jp-close').addEventListener('click', () => {
-    unpin();
+    setPin(false);
     $('json-panel').classList.add('hidden');
     S.panelDismissed = true; // tắt rồi thì hover không tự bật lại
   });
-  $('jp-pin').addEventListener('click', () => { unpin(); toast('Đã bỏ ghim'); });
-  $('jp-copy').addEventListener('click', copyJson);
+  $('jp-pin').addEventListener('click', () => { if (S.currentJson) setPin(!S.pinned); });
+  $('jp-copy').addEventListener('click', () => copyJson(S.currentJson));
   $('jp-seg').querySelectorAll('button').forEach((b) => {
     b.addEventListener('click', () => {
       S.jview = b.dataset.v;
@@ -1419,16 +1620,21 @@ function wire() {
     });
   });
 
+  // so sánh JSON
+  $('btn-compare').addEventListener('click', () => openCompare(S.cmpFirst));
+  $('cmp-a').addEventListener('input', renderCompare);
+  $('cmp-b').addEventListener('input', renderCompare);
+
   // popup JSON
   $('jm-close').addEventListener('click', closeJsonModal);
-  $('jm-copy').addEventListener('click', copyJson);
+  $('jm-copy').addEventListener('click', () => copyJson(S.modalJson));
   $('jm-seg').querySelectorAll('button').forEach((b) => {
     b.addEventListener('click', () => {
       S.jview = b.dataset.v;
       localStorage.setItem('lv-jview', S.jview);
       setSegState($('jm-seg'), S.jview);
       setSegState($('jp-seg'), S.jview);
-      renderJsonInto($('jm-body'), S.currentJson);
+      renderJsonInto($('jm-body'), S.modalJson);
       renderJsonInto($('jp-body'), S.currentJson);
     });
   });
@@ -1445,7 +1651,14 @@ function wire() {
       panel.classList.add('hidden');
       S.panelDismissed = true;
     }
+    syncJsonSwitch();
   });
+
+  // menu Hiển thị: bấm ra ngoài thì đóng
+  const menu = $('view-menu');
+  const syncJsonSwitch = () => $('btn-json').setAttribute('aria-pressed', !$('json-panel').classList.contains('hidden'));
+  menu.addEventListener('toggle', syncJsonSwitch);
+  document.addEventListener('click', (e) => { if (!menu.contains(e.target)) menu.open = false; });
 
   // nhảy tới dòng
   $('jump-line').addEventListener('keydown', (e) => {
@@ -1453,7 +1666,7 @@ function wire() {
     const n = parseInt(e.target.value, 10);
     if (n >= 1 && S.session) gotoPos(n - 1);
     else if (n >= 1) toast('Chưa mở logs');
-    e.target.blur();
+    $('view-menu').open = false;
   });
 
   // header
@@ -1522,7 +1735,7 @@ function wire() {
   $('st-pick').addEventListener('click', async () => {
     const btn = $('st-pick');
     btn.disabled = true;
-    btn.textContent = '⏳ Đang mở…';
+    btn.textContent = 'Đang mở…';
     try {
       const r = await api('/api/pick-folder', { method: 'POST' });
       if (r.path) $('st-cachedir').value = r.path;
@@ -1530,7 +1743,7 @@ function wire() {
       toast(err.message, true);
     }
     btn.disabled = false;
-    btn.textContent = '📂 Chọn thư mục...';
+    btn.textContent = 'Chọn thư mục...';
   });
 
   // dán link /browser/<bucket> vào ô URL → tự điền bucket
@@ -1553,14 +1766,44 @@ function wire() {
     if (e.altKey && e.code === 'KeyZ') { e.preventDefault(); S.wrap = !S.wrap; applyWrap(); }
     if ((e.ctrlKey || e.metaKey) && e.code === 'KeyF' && !$('viewer').classList.contains('hidden')) {
       e.preventDefault();
-      $('search').focus();
-      $('search').select();
+      const open = (id) => !$(id).classList.contains('hidden');
+      const box = open('modal-compare') ? $('cmp-q')
+        : open('jmodal') ? $('jm-q')
+        : $('json-panel').contains(document.activeElement) ? $('jp-q') : $('search');
+      box.focus();
+      box.select();
     }
     if (e.key === 'Escape') {
+      $('view-menu').open = false;
       document.querySelectorAll('.overlay:not(#setup)').forEach((o) => o.classList.add('hidden'));
-      unpin();
+      setPin(false);
     }
   });
+}
+
+// ---------- trạng thái kết nối MinIO ----------
+function setConn(state, text, detail) {
+  const c = $('conn');
+  c.className = 'conn ' + state;
+  if (c.textContent !== text) c.textContent = text;
+  c.title = detail || '';
+  document.querySelectorAll('#btn-scan, .quick').forEach((b) => { b.disabled = state === 'busy'; });
+}
+
+async function pollConn() {
+  let ready = false;
+  try {
+    const st = await api('/api/state');
+    ready = st.clientReady;
+    if (ready) setConn('ok', 'Đã kết nối MinIO');
+    else if (st.connecting) setConn('busy', 'Đang kết nối MinIO…');
+    else if (!st.configured) setConn('err', 'Chưa cấu hình MinIO');
+    else setConn('err', 'Không kết nối được MinIO — đang tự thử lại', st.connError);
+  } catch (err) {
+    if (!$('gate').classList.contains('hidden')) return; // đăng nhập xong trang tự tải lại
+    setConn('err', 'Mất kết nối với app', err.message);
+  }
+  setTimeout(pollConn, ready ? 10000 : 1500);
 }
 
 // ---------- boot ----------
@@ -1570,9 +1813,11 @@ async function boot() {
   const jv = localStorage.getItem('lv-jview');
   S.jview = (jv === 'table' || jv === 'json') ? jv : null;
   applyWrap();
+  applyMeta(localStorage.getItem('lv-meta') === '1');
   applyTz();
   initColumns();
   wire();
+  pollConn();
 
   const today = new Date();
   const ld = `${today.getFullYear()}-${p2(today.getMonth() + 1)}-${p2(today.getDate())}`;
@@ -1588,6 +1833,7 @@ async function boot() {
     $('su-login').value = S.cfg.loginUrl || '';
     $('su-user').value = S.cfg.username || '';
     $('su-bucket').value = S.cfg.bucket || '';
+    updateLiveHint();
     if (S.cfg.dozzleUrl) loadLiveContainers(true); // tự quét sẵn khi mở app
   } catch (err) {
     toast('Không nói chuyện được với server: ' + err.message, true);

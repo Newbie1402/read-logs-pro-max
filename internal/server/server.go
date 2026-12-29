@@ -48,7 +48,10 @@ type App struct {
 	authPass     string // APP_PASSWORD — rỗng = không khóa
 	mu           sync.Mutex
 	client       s3x.StorageClient
-	mode         string // "s3" | "console"
+	mode         string     // "s3" | "console"
+	connMu       sync.Mutex // mỗi lúc chỉ 1 lần connect()
+	connecting   bool
+	connErr      error // lỗi của lần kết nối gần nhất
 	sessions     map[string]*logs.Session
 	jobs         map[string]*Job
 	lives        map[string]*liveFeed // session ID → luồng Dozzle realtime
@@ -67,22 +70,56 @@ func New(cfg *config.Config, st *store.Store, webFS embed.FS, authPass string) (
 		jobs:       map[string]*Job{},
 		lives:      map[string]*liveFeed{},
 		shutdownCh: make(chan struct{}),
+		connecting: cfg.Configured(), // UI hỏi trạng thái trước khi goroutine chạy vẫn thấy "đang kết nối"
 	}
-	go app.reconnect() // kết nối MinIO chạy nền, không chặn khởi động
+	go app.connLoop() // kết nối MinIO chạy nền, không chặn khởi động
 	go app.gcLoop()
 	return app, nil
 }
 
-func (a *App) reconnect() {
+const connCheckEvery = 30 * time.Second
+
+// connLoop: kết nối lúc khởi động rồi định kỳ kiểm tra, rớt thì tự kết nối lại.
+func (a *App) connLoop() {
+	_ = a.connect()
+	for range time.Tick(connCheckEvery) {
+		a.checkConn()
+	}
+}
+
+func (a *App) checkConn() {
+	a.mu.Lock()
+	c, busy := a.client, a.connecting
+	a.mu.Unlock()
+	if busy || !a.cfg.Configured() {
+		return
+	}
+	if c != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		_, err := c.ListBuckets(ctx)
+		cancel()
+		if err == nil {
+			return
+		}
+		log.Printf("[minio] mất kết nối, đang kết nối lại: %v", err)
+	}
 	_ = a.connect()
 }
 
 // connect: đăng nhập + chọn chế độ kết nối tốt nhất (S3 API trực tiếp, nếu không
 // được thì qua MinIO Console). Trả về lỗi để UI hiển thị.
-func (a *App) connect() error {
+func (a *App) connect() (err error) {
+	a.connMu.Lock()
+	defer a.connMu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.connecting, a.connErr = false, err
+		a.mu.Unlock()
+	}()
 	a.mu.Lock()
 	a.client = nil
 	a.mode = ""
+	a.connecting = true
 	cfg := a.cfg
 	configured := cfg.Configured()
 	a.mu.Unlock()
@@ -114,6 +151,10 @@ func (a *App) connect() error {
 func (a *App) clientOr400(w http.ResponseWriter) s3x.StorageClient {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.client == nil && a.connecting {
+		fail(w, 503, fmt.Errorf("đang kết nối MinIO — đợi vài giây rồi thử lại"))
+		return nil
+	}
 	if a.client == nil {
 		fail(w, 400, fmt.Errorf("chưa kết nối được MinIO — kiểm tra .env / Cài đặt"))
 		return nil
@@ -295,9 +336,16 @@ func (a *App) handleState(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	clientOK := a.client != nil
 	mode := a.mode
+	connecting := a.connecting
+	connErr := ""
+	if a.connErr != nil {
+		connErr = a.connErr.Error()
+	}
 	a.mu.Unlock()
 	writeJSON(w, 200, map[string]any{
 		"version":     Version,
+		"connecting":  connecting,
+		"connError":   connErr,
 		"configured":  a.cfg.Configured(),
 		"clientReady": clientOK,
 		"mode":        mode,
