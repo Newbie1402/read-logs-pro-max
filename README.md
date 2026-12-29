@@ -18,8 +18,9 @@ Một file nhị phân duy nhất ~9 MB, không cần cài đặt gì thêm, RAM
 
 ### Xem log
 - Hai tab **Log theo ngày** (MinIO) và **Realtime** (Dozzle) trên đầu trang: bấm để chuyển qua lại, mỗi bên giữ nguyên bộ lọc và vị trí đang đọc.
+- Mở realtime hoặc file nặng có màn hình chờ (bấm **Hủy** hoặc `Esc` để dừng). Luồng realtime bị đóng do máy ngủ lâu thì app tự nối lại và giữ nguyên bộ lọc.
 - Chọn khoảng ngày + nút nhanh **24 giờ / 7 ngày / 30 ngày** → Quét → Tải & mở. File gộp theo đúng thứ tự thời gian.
-- Trình đọc **virtualized** — vài triệu dòng vẫn cuộn mượt (chỉ render phần đang nhìn).
+- Trình đọc **virtualized** — vài triệu dòng vẫn cuộn mượt (chỉ render và giữ trong RAM phần đang nhìn, kể cả khi đang lọc).
 - **Tự xuống dòng** bật/tắt (như Option+Z trong VSCode) — phím tắt `Alt+Z` / `⌥Z`.
 - **Giờ hiển thị theo giờ máy (UTC+7)** hoặc UTC gốc, đổi 1 bấm.
 - Cột **Thread** và **Logger** ẩn mặc định cho rộng chỗ đọc, bật lại trong menu **Hiển thị** (app nhớ lựa chọn).
@@ -31,6 +32,10 @@ Một file nhị phân duy nhất ~9 MB, không cần cài đặt gì thêm, RAM
 - Bấm **biểu tượng con mắt** ở đầu kết quả search để mở đúng dòng đó trong log tổng (bấm vào nội dung không nhảy nữa, bôi đen copy thoải mái); dòng đích được căn giữa và tô sáng để đọc thêm context trước/sau.
 - Khi đang lọc, bấm **Xuất .txt.gz** để tải toàn bộ kết quả thành file text nén, tiện gửi cho người khác xem.
 - **Nhảy tới dòng #** bất kỳ, nút Về cuối, copy nguyên dòng bằng cách bấm vào số dòng.
+
+### Ghép cặp request / response
+- Dòng log bắt đầu bằng `[traceId]`: **bấm vào traceId** (có nút ⇄) để mở khung hiện mọi dòng cùng traceId và khoảng thời gian giữa chúng. Danh sách log và bộ lọc phía sau giữ nguyên.
+- Trong khung vẫn bấm được JSON, so sánh, copy dòng, hoặc con mắt để tới dòng đó trong log tổng.
 
 ### JSON trong log
 - **Rê chuột** vào đoạn `{...}` → xem nhanh ở panel bên phải.
@@ -292,7 +297,7 @@ Không cần chạy lệnh deploy thủ công; chỉ cần merge code từ `dev`
 ### 4. Hiệu năng với log lớn (đã tối ưu sẵn)
 
 - Trình đọc **virtualized + phân đoạn**: trình duyệt chỉ render ~300 dòng đang nhìn; session lớn chia thành đoạn 300.000 dòng, cuộn tới đáy tự nạp đoạn kế — chiều cao cuộn luôn dưới giới hạn của mọi trình duyệt (Firefox/Safari chỉ chịu ~17M px).
-- **Tìm kiếm** quét ~300MB/1 triệu dòng bằng thuật toán không cấp phát từng dòng, trả về tối đa 20.000 kết quả dạng gọn — server ăn ít RAM, không nghẽn GC.
+- **Tìm kiếm** quét ~300MB/1 triệu dòng bằng thuật toán không cấp phát từng dòng, trả về tối đa 100.000 số thứ tự dòng, nội dung chỉ tải cho phần đang xem — server ăn ít RAM, không nghẽn GC.
 - Index theo block 64KB: đọc dòng bất kỳ là seek + quét cục bộ, không load nguyên file vào RAM.
 - Cache trên đĩa, giới hạn `MemoryMax=1G` trong systemd đề phòng.
 

@@ -730,6 +730,24 @@ func (a *App) handleEntries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	if list := q.Get("ids"); list != "" { // các dòng khớp bộ lọc, không liền nhau
+		parts := strings.Split(list, ",")
+		if len(parts) > 1000 {
+			fail(w, 400, fmt.Errorf("tối đa 1000 dòng mỗi lần"))
+			return
+		}
+		ids := make([]int64, len(parts))
+		for i, p := range parts {
+			n, err := strconv.ParseInt(p, 10, 64)
+			if err != nil {
+				fail(w, 400, fmt.Errorf("ids không hợp lệ"))
+				return
+			}
+			ids[i] = n
+		}
+		writeJSON(w, 200, map[string]any{"total": s.Total, "entries": s.ReadIDs(ids)})
+		return
+	}
 	from, _ := strconv.ParseInt(q.Get("from"), 10, 64)
 	count, _ := strconv.ParseInt(q.Get("count"), 10, 64)
 	if count <= 0 || count > 1000 {
@@ -761,12 +779,12 @@ func (a *App) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if from < 0 {
 		from = 0
 	}
-	matches, total, truncated, err := s.SearchFrom(from, q, level, max, r.Context())
+	ids, total, truncated, err := s.SearchFrom(from, q, level, max, r.Context())
 	if err != nil {
 		fail(w, 500, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"matches": matches, "total": total, "truncated": truncated})
+	writeJSON(w, 200, map[string]any{"ids": ids, "total": total, "truncated": truncated})
 }
 
 func (a *App) handleExport(w http.ResponseWriter, r *http.Request) {
