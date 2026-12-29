@@ -119,6 +119,7 @@ header > button { flex: none; }
   border-radius: 6px;
   color: var(--dim);
 }
+#svc { flex: 0 1 210px; width: 210px; min-width: 90px; height: 32px; margin-left: 4px; padding: 0 6px; border-radius: 8px; color: var(--fg); text-overflow: ellipsis; cursor: pointer; } /* rộng cố định để tab không xê dịch khi đổi service */
 
 .conn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--dim); }
 .conn::before { content: ""; display: inline-block; vertical-align: -1px; margin-right: 7px; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
@@ -432,6 +433,8 @@ body.col-drag { cursor: col-resize; user-select: none; }
 }
 #jp-body td.k, .jmodal-card td.k { color: #8fb4c9; white-space: nowrap; font-family: var(--mono); }
 #jp-body th, .jmodal-card th { background: var(--bg3); color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
+#jp-body th.k, .jmodal-card th.k { color: #8fb4c9; text-transform: none; letter-spacing: 0; white-space: nowrap; }
+.v { width: max-content; max-width: 360px; } /* cột không bị bóp nhỏ, bảng rộng thì cuộn ngang */
 
 /* ---------- modal (JSON popup + cài đặt) ---------- */
 .overlay {
@@ -509,8 +512,8 @@ body.col-drag { cursor: col-resize; user-select: none; }
 .jmh + .find-box, .jp-head + .find-box { padding: 8px 12px; border-bottom: 1px solid var(--border); }
 .jmh + .find-box input, .jp-head + .find-box input { flex: 1; min-width: 0; width: auto; }
 :is(#jp-n, #jm-n, #cmp-n) { min-width: 48px; text-align: center; font-variant-numeric: tabular-nums; white-space: nowrap; }
-td.hit, .jl.hit { box-shadow: inset 3px 0 0 var(--accent); }
-.cur td.hit, .jl.cur { outline: 2px solid var(--accent); outline-offset: -2px; }
+td.hit, th.hit, .jl.hit { box-shadow: inset 3px 0 0 var(--accent); }
+.cur > td.hit, tr.g > .cur, .jl.cur { outline: 2px solid var(--accent); outline-offset: -2px; }
 #cmp-out .chg td { background: rgba(209, 173, 97, .16); }
 #cmp-out .del td:first-child { background: rgba(226, 118, 105, .18); }
 #cmp-out .add td:last-child { background: rgba(155, 183, 139, .18); }
@@ -562,7 +565,7 @@ td.hit, .jl.hit { box-shadow: inset 3px 0 0 var(--accent); }
 
 @media (max-width: 1040px) {
   .toolbar { flex-wrap: wrap; }
-  .badge { display: none; }
+  #svc { flex-basis: 150px; }
   #search { order: -1; flex: 1 1 100%; width: 100%; max-width: none; }
   #json-panel { width: min(420px, 48vw); }
 }

@@ -155,6 +155,9 @@ func (c *Client) GetObject(ctx context.Context, key string) (io.ReadCloser, int6
 
 func (c *Client) Bucket() string { return c.bucket }
 
+// WithBucket: cùng kết nối, trỏ sang bucket khác (bản cũ giữ nguyên cho lượt tải đang chạy).
+func (c *Client) WithBucket(b string) StorageClient { n := *c; n.bucket = b; return &n }
+
 func parseHour(key string) int {
 	base := key
 	if i := strings.LastIndex(base, "/"); i >= 0 {

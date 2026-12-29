@@ -127,8 +127,9 @@ func (a *App) runJob(ctx context.Context, job *Job, c s3x.StorageClient, files [
 			return
 		}
 		job.Current = f.Key
-		if st.HasManifest(f.Key, f.Size) {
-			dir, _, _ := st.ExtractDirForKey(f.Key)
+		ck := store.CacheKey(c.Bucket(), f.Key)
+		if st.HasManifest(ck, f.Size) {
+			dir, _, _ := st.ExtractDirForKey(ck)
 			if m, ok := store.ReadManifest(dir); ok {
 				dirs = append(dirs, store.SessionDir{Manifest: m, Dir: dir, Date: f.Date})
 			}
@@ -144,12 +145,12 @@ func (a *App) runJob(ctx context.Context, job *Job, c s3x.StorageClient, files [
 		}
 		counting := &countingReader{r: rc}
 		// size dùng nhất quán cho manifest là size từ listing (console mode không trả size khi stream)
-		res, err := st.ExtractArchive(ctx, f.Key, f.Size, counting, keep)
+		res, err := st.ExtractArchive(ctx, ck, f.Size, counting, keep)
 		rc.Close()
 		if err != nil {
 			job.Errors = append(job.Errors, fmt.Sprintf("%s: %v", f.Key, err))
 		} else {
-			dirs = append(dirs, store.SessionDir{Manifest: resultManifest(res), Dir: res.Dir, Date: f.Date})
+			dirs = append(dirs, store.SessionDir{Manifest: store.Manifest{Key: ck, Files: res.Files}, Dir: res.Dir, Date: f.Date})
 		}
 		job.BytesDone += counting.n
 		job.Done++

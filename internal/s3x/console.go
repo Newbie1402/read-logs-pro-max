@@ -32,6 +32,7 @@ type StorageClient interface {
 	ListBuckets(ctx context.Context) ([]string, error)
 	Test(ctx context.Context) (int, error)
 	Bucket() string
+	WithBucket(bucket string) StorageClient
 }
 
 // Connect: lần lượt thử (1) S3 API URL đã biết/tự dò, (2) chế độ qua Console.
@@ -172,6 +173,8 @@ func (c *ConsoleClient) do(ctx context.Context, method, path string, body io.Rea
 }
 
 func (c *ConsoleClient) Bucket() string { return c.bucket }
+
+func (c *ConsoleClient) WithBucket(b string) StorageClient { n := *c; n.bucket = b; return &n }
 
 func (c *ConsoleClient) ListBuckets(ctx context.Context) ([]string, error) {
 	resp, err := c.do(ctx, http.MethodGet, "/api/v1/buckets", nil)

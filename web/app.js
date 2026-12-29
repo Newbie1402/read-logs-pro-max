@@ -84,6 +84,9 @@ const B = 40; // entries / block: khoảng 1 màn hình, khối lớn hơn làm 
 const S = {
   cfg: null,
   scanFiles: [],
+  scanBucket: '',    // bucket của kết quả quét đang có
+  ranges: {},        // sessionId -> khoảng ngày giờ đã quét của phiên đó
+  buckets: [],
   scanFromHour: null,
   scanToHour: null,
   jobTimer: 0,
@@ -118,6 +121,8 @@ const S = {
   openedAt: 0,       // lúc mở phiên đang xem
   searchSeq: 0,      // chỉ nhận kết quả của lần tìm mới nhất
   scanning: false,
+  scanRange: null,
+  bucketsAsked: false,
   segLock: 0,        // chống nhảy đoạn liên tục
 };
 const SEG = 300000; // số entry tối đa mỗi đoạn (giữ chiều cao scroll < ~14M px, an toàn mọi trình duyệt)
@@ -715,20 +720,7 @@ function renderJsonInto(el, text) {
 function renderJsonBody(text, view) {
   let v;
   try { v = JSON.parse(text); } catch (_) { return esc(text); }
-  if (view === 'table') {
-    if (Array.isArray(v) && v.every(isScalar)) {
-      let h = '<table><tr><th>#</th><th>Giá trị</th></tr>';
-      v.forEach((x, i) => { h += `<tr><td class="k">${i}</td><td>${colorJson(JSON.stringify(x))}</td></tr>`; });
-      return h + '</table>';
-    }
-    if (v && !Array.isArray(v) && Object.values(v).every(isScalar)) {
-      let h = '<table><tr><th>Khóa</th><th>Giá trị</th></tr>';
-      for (const [k, x] of Object.entries(v)) {
-        h += `<tr><td class="k">${esc(k)}</td><td>${colorJson(JSON.stringify(x))}</td></tr>`;
-      }
-      return h + '</table>';
-    }
-  }
+  if (view === 'table') return jsonTable(v);
   // mỗi dòng 1 khối để đánh dấu được dòng khớp khi tìm
   return colorJson(JSON.stringify(v, null, 2)).split('\n').map((l) => `<div class="jl">${l}</div>`).join('');
 }
@@ -868,14 +860,15 @@ function findIn(p) {
   const q = $(p + '-q').value.trim().toLowerCase();
   const body = $(FIND_BODY[p]);
   body.querySelectorAll('.cur').forEach((el) => el.classList.remove('cur'));
-  body.querySelectorAll('td, .jl').forEach((el) =>
+  // ô chứa bảng con thì bỏ qua, chỉ đánh dấu ô trong cùng
+  body.querySelectorAll('td:not(:has(table)), th.k, .jl').forEach((el) =>
     el.classList.toggle('hit', q !== '' && el.textContent.toLowerCase().includes(q)));
   stepFind(p, 0);
 }
 
 // step: 1 = chỗ tiếp theo, -1 = chỗ trước, 0 = chỉ cập nhật số đếm
 function stepFind(p, step) {
-  const hits = [...$(FIND_BODY[p]).querySelectorAll('tr:has(td.hit), .jl.hit')];
+  const hits = [...$(FIND_BODY[p]).querySelectorAll('tr:not(.g):has(> td.hit), tr.g > .hit, .jl.hit')];
   let i = hits.findIndex((el) => el.classList.contains('cur'));
   if (step && hits.length) {
     if (i >= 0) hits[i].classList.remove('cur');
@@ -956,7 +949,7 @@ async function openSession(id) {
   const kind = kindOf(info);
   const old = S.tabs[kind];
   if (old && old.id !== id) {
-    if (kind === 'live') api(`/api/session/${old.id}`, { method: 'DELETE' }).catch(() => {});
+    api(`/api/session/${old.id}`, { method: 'DELETE' }).catch(() => {}); // trả RAM, file cache vẫn còn
     S.tabs[kind] = null;
   }
   S.tabs[kind] = S.tabs[kind] || { id };
@@ -996,6 +989,7 @@ function syncTabs() {
     $('tab-' + k).setAttribute('aria-current', on);
     $('tab-' + k).classList.toggle('open', !on && !!S.tabs[k]); // chấm: đang có log mở sẵn
   }
+  syncSvc();
 }
 
 // nhớ bộ lọc + vị trí cuộn của phiên đang xem
@@ -1072,10 +1066,10 @@ function setFollow(on) {
 }
 
 // ---------- realtime (Dozzle) ----------
-// view: bộ lọc cần giữ khi mở lại luồng đã bị đóng
-async function startLive(name = $('live-ct').value, view = null) {
+// view: bộ lọc cần giữ; reconnect: mở lại luồng đã bị server đóng
+async function startLive(name = $('live-ct').value, view = null, reconnect = false) {
   const minutes = Number($('live-min').value) || 90;
-  await withBusy(view ? 'Đang nối lại log realtime…' : 'Đang mở log realtime…', `${name} · lấy lùi ${minutes} phút`, async (signal) => {
+  await withBusy(reconnect ? 'Đang nối lại log realtime…' : 'Đang mở log realtime…', `${name} · lấy lùi ${minutes} phút`, async (signal) => {
     try {
       const r = await api('/api/live/start', { method: 'POST', body: JSON.stringify({ container: name, minutes }), signal });
       signal.throwIfAborted();
@@ -1083,7 +1077,7 @@ async function startLive(name = $('live-ct').value, view = null) {
       if (view) await restoreView({ ...view, id: r.sessionId, follow: true });
     } catch (err) {
       if (err.name !== 'AbortError') toast('Không mở được log realtime: ' + err.message, true);
-      if (view) { backToPicker(); S.tabs.live = null; syncTabs(); } // luồng cũ không còn gì để xem
+      if (reconnect) { backToPicker(); S.tabs.live = null; syncTabs(); } // luồng cũ không còn gì để xem
     }
   });
 }
@@ -1106,6 +1100,7 @@ async function loadLiveContainers(quiet) {
       ? r.containers.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join('')
       : '<option value="">(không có container nào đang chạy)</option>';
     if (r.containers.includes(keep)) sel.value = keep;
+    syncSvc();
     if (!quiet) toast(`Tìm thấy ${r.containers.length} container`);
   } catch (err) {
     if (!sel.value) sel.innerHTML = '<option value="">Chưa lấy được, bấm Quét container</option>';
@@ -1160,7 +1155,7 @@ async function livePoll() {
     if (err.status === 404) { // server đã đóng luồng (máy ngủ lâu, app khởi động lại) → tự mở lại, giữ bộ lọc
       clearInterval(S.liveTimer);
       saveView();
-      startLive(prev.live.container, S.tabs.live);
+      startLive(prev.live.container, S.tabs.live, true);
       return;
     }
     S.session = prev; // chưa nối được phần mới: lần sau hỏi lại từ đúng chỗ này
@@ -1188,7 +1183,8 @@ function backToPicker() {
 }
 
 // ---------- scan & load ----------
-async function doScan() {
+// signal: đang chạy trong màn hình chờ, lỗi để nơi gọi xử lý
+async function doScan(signal) {
   const from = $('d-from').value, to = $('d-to').value;
   if (S.scanning) return;
   if (!from || !to) { toast('Chọn ngày Từ / Đến trước'); return; }
@@ -1202,12 +1198,13 @@ async function doScan() {
   summary.textContent = 'Đang quét bucket…';
   try {
     const body = { from, to, fromHour: S.scanFromHour, toHour: S.scanToHour };
-    const r = await api('/api/scan', { method: 'POST', body: JSON.stringify(body) });
+    const r = await api('/api/scan', { method: 'POST', body: JSON.stringify(body), signal });
     if ($('d-from').value !== from || $('d-to').value !== to) { // đổi ngày trong lúc đang quét
       summary.innerHTML = 'Đã đổi ngày, bấm <b>Quét</b> để tìm lại.';
       return;
     }
     S.scanFiles = r.files;
+    S.scanRange = body;
     const cached = r.files.filter((f) => f.cached).length;
     summary.innerHTML = r.count
       ? `Tìm thấy <b>${r.count}</b> file log · tổng <b>${fmtBytes(r.totalSize)}</b>` +
@@ -1215,8 +1212,10 @@ async function doScan() {
         ' — bấm <b>Tải &amp; mở logs</b>'
       : 'Không có file log nào trong khoảng này.';
     $('btn-load').disabled = r.count === 0;
+    return r.count;
   } catch (err) {
     summary.textContent = '';
+    if (signal) throw err;
     toast('Quét lỗi: ' + err.message, true);
   } finally {
     S.scanning = false;
@@ -1246,20 +1245,31 @@ function setQuick(q) {
   doScan();
 }
 
+async function startJob() {
+  const range = S.scanRange;
+  const body = { files: S.scanFiles.map((f) => ({ key: f.key, date: f.date, hour: f.hour, size: f.size })) };
+  const { jobId } = await api('/api/load', { method: 'POST', body: JSON.stringify(body) });
+  return { jobId, range };
+}
+
+function jobText(j) {
+  return (j.phase === 'index' ? 'Đang đánh chỉ mục…' : `Đang tải & giải nén ${j.done}/${j.total}`) +
+    ` · ${fmtBytes(j.bytesDone)}/${fmtBytes(j.bytesTotal)}`;
+}
+
 async function doLoad() {
   if (!S.scanFiles.length) return;
   $('btn-load').disabled = true; // bấm hai lần không tạo hai lượt tải
-  const body = { files: S.scanFiles.map((f) => ({ key: f.key, date: f.date, hour: f.hour, size: f.size })) };
   try {
-    const r = await api('/api/load', { method: 'POST', body: JSON.stringify(body) });
-    pollJob(r.jobId);
+    const r = await startJob();
+    pollJob(r.jobId, r.range);
   } catch (err) {
     $('btn-load').disabled = false;
     toast('Tải lỗi: ' + err.message, true);
   }
 }
 
-function pollJob(id) {
+function pollJob(id, range) {
   S.currentJobId = id;
   $('progress').classList.remove('hidden');
   $('pbar-errors').classList.add('hidden');
@@ -1275,9 +1285,7 @@ function pollJob(id) {
     const pct = j.bytesTotal > 0 ? Math.round((j.bytesDone / j.bytesTotal) * 100) : (j.done / Math.max(1, j.total)) * 100;
     $('pbar-fill').style.width = Math.min(100, pct) + '%';
     const cur = j.current ? j.current.split('/').pop() : '';
-    $('pbar-text').textContent =
-      (j.phase === 'index' ? 'Đang đánh chỉ mục…' : `Đang tải & giải nén ${j.done}/${j.total}`) +
-      ` · ${fmtBytes(j.bytesDone)}/${fmtBytes(j.bytesTotal)}` + (cur ? ` · ${cur}` : '');
+    $('pbar-text').textContent = jobText(j) + (cur ? ` · ${cur}` : '');
     if (j.errors && j.errors.length) {
       $('pbar-errors').classList.remove('hidden');
       $('pbar-error-list').textContent = j.errors.join('\n');
@@ -1286,6 +1294,7 @@ function pollJob(id) {
       clearInterval(S.jobTimer);
       $('btn-load').disabled = !S.scanFiles.length;
       if (j.status === 'done') {
+        S.ranges[j.sessionId] = range;
         $('pbar-text').textContent = 'Xong!';
         setTimeout(() => $('progress').classList.add('hidden'), 800);
         if (S.session) { // đang xem log khác: không giật màn hình, chỉ báo
@@ -1559,6 +1568,7 @@ function parseBucketFromUrl(u) {
 }
 
 function fillBucketDatalist(id, buckets) {
+  if (buckets && buckets.length) { S.buckets = buckets; syncSvc(); }
   const dl = $(id);
   if (!dl) return;
   dl.innerHTML = '';
@@ -1593,8 +1603,111 @@ function updateLiveHint() {
 }
 
 function updateBucketBadge() {
-  if (S.cfg.bucket) { $('bucket-badge').textContent = S.cfg.bucket; $('bucket-badge').classList.remove('hidden'); }
-  else { $('bucket-badge').classList.add('hidden'); }
+  if (S.scanBucket !== S.cfg.bucket) { // danh sách file đã quét là của bucket cũ
+    S.scanBucket = S.cfg.bucket;
+    resetScan('Bấm <b>Quét</b> để xem có bao nhiêu file log trong khoảng này.');
+  }
+  syncSvc();
+}
+
+function resetScan(html) {
+  S.scanFiles = [];
+  $('btn-load').disabled = true;
+  if (!S.scanning) $('scan-summary').innerHTML = html;
+}
+
+// ---------- đổi nhanh service: bucket (MinIO) hoặc container (Dozzle) ----------
+// server gắn bucket vào key: 2026-12-29/<bucket>@file.tar.gz; file mở từ máy thì không có
+function sessionBucket(s) {
+  const f = s.files && s.files[0];
+  if (!f || f.date === 'imported') return '';
+  const name = f.key.split('/').pop();
+  return name.slice(0, Math.max(0, name.indexOf('@')));
+}
+
+// ô chọn luôn nói đúng log đang xem là của service nào
+function syncSvc() {
+  const s = S.session, sel = $('svc');
+  const cur = s && s.live ? s.live.container : s ? sessionBucket(s) : (S.cfg && S.cfg.bucket) || '';
+  const list = s && s.live ? [...$('live-ct').options].map((o) => o.value).filter(Boolean) : S.buckets;
+  const all = cur && !list.includes(cur) ? [cur, ...list] : list;
+  const html = (cur ? '' : `<option value="">${s ? 'File trên máy' : 'Chọn bucket'}</option>`) +
+    all.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+  if (sel.dataset.html !== html) { sel.innerHTML = html; sel.dataset.html = html; }
+  sel.value = cur;
+  sel.title = s && s.live ? 'Đổi sang container khác (Dozzle)' : 'Đổi sang bucket khác (MinIO)';
+  sel.setAttribute('aria-label', sel.title);
+  sel.classList.toggle('hidden', !all.length);
+}
+
+async function switchService(name) {
+  if (!name) return;
+  if (S.session && S.session.live) {
+    saveView();
+    $('live-ct').value = name;
+    await startLive(name, S.tabs.live);
+    if (S.session && S.session.live) $('live-ct').value = S.session.live.container;
+  } else await switchBucket(name);
+  syncSvc(); // hủy hoặc lỗi thì trả ô chọn về service đang xem
+}
+
+// chuyển bucket, nếu đang xem log thì mở luôn cùng khoảng ngày + bộ lọc ở bucket mới
+async function switchBucket(bucket) {
+  const s = S.session, old = S.cfg.bucket;
+  let range = null;
+  if (s && sessionBucket(s)) {
+    const dates = s.files.map((f) => f.date).sort();
+    range = S.ranges[s.id] || { from: dates[0], to: dates[dates.length - 1], fromHour: null, toHour: null };
+  }
+  saveView();
+  const view = s && S.tabs.minio;
+  await withBusy('Đang chuyển service…', bucket, async (signal) => {
+    const connect = (b, sig) => api('/api/config', { method: 'POST', body: JSON.stringify({ bucket: b }), signal: sig });
+    try {
+      if (bucket !== old) await connect(bucket, signal);
+      S.cfg.bucket = bucket;
+      updateBucketBadge();
+      if (!range) {
+        if (s) backToPicker();
+        toast('Đã chuyển sang ' + bucket);
+        return;
+      }
+      $('d-from').value = range.from;
+      $('d-to').value = range.to;
+      S.scanFromHour = range.fromHour;
+      S.scanToHour = range.toHour;
+      $('busy-detail').textContent = `${bucket} · đang quét file log`;
+      if (!await doScan(signal)) throw new Error(`không có log trong khoảng ${range.from} → ${range.to}`);
+      const j = await loadScanned(signal, (t) => { $('busy-detail').textContent = `${bucket} · ${t}`; });
+      await openSession(j.sessionId);
+      await restoreView({ ...view, id: j.sessionId, seg: 0, heights: [], top: 0 });
+      if (j.errors && j.errors.length) toast(`${j.errors.length} file không tải được: ${j.errors[0]}`, true);
+    } catch (err) {
+      if (err.name !== 'AbortError') toast(`Không chuyển được sang ${bucket}: ${err.message}`, true);
+      // hủy hoặc lỗi: giữ log đang xem và nối lại bucket cũ
+      if (bucket !== old) {
+        S.cfg.bucket = old;
+        updateBucketBadge();
+        await connect(old).catch(() => {});
+      }
+    }
+  });
+}
+
+// tải các file vừa quét và chờ xong; bấm Hủy thì dừng cả phía server
+async function loadScanned(signal, onText) {
+  const { jobId, range } = await startJob();
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 400));
+    if (signal.aborted) {
+      api(`/api/job/${jobId}/cancel`, { method: 'POST' }).catch(() => {});
+      signal.throwIfAborted();
+    }
+    const j = await api('/api/job/' + jobId);
+    if (j.status === 'done') { S.ranges[j.sessionId] = range; return j; }
+    if (j.status !== 'running') throw new Error((j.errors && j.errors[0]) || 'tải log bị dừng');
+    onText(jobText(j));
+  }
 }
 
 // ---------- setup screen ----------
@@ -1650,13 +1763,11 @@ function wire() {
   document.querySelectorAll('.find-box').forEach(initFind);
   // picker
   document.querySelectorAll('.quick').forEach((b) => b.addEventListener('click', () => setQuick(b.dataset.q)));
-  $('btn-scan').addEventListener('click', doScan);
+  $('btn-scan').addEventListener('click', () => doScan());
   // sửa ngày bằng tay: bỏ khoảng giờ của "24 giờ" và kết quả quét cũ
   for (const id of ['d-from', 'd-to']) $(id).addEventListener('change', () => {
     S.scanFromHour = S.scanToHour = null;
-    S.scanFiles = [];
-    $('btn-load').disabled = true;
-    if (!S.scanning) $('scan-summary').innerHTML = 'Đã đổi ngày, bấm <b>Quét</b> để tìm lại.';
+    resetScan('Đã đổi ngày, bấm <b>Quét</b> để tìm lại.');
   });
   $('btn-load').addEventListener('click', doLoad);
   $('btn-cancel').addEventListener('click', () => {
@@ -1667,6 +1778,7 @@ function wire() {
   $('btn-back').addEventListener('click', backToPicker);
   $('tab-minio').addEventListener('click', () => switchTab('minio'));
   $('tab-live').addEventListener('click', () => switchTab('live'));
+  $('svc').addEventListener('change', () => switchService($('svc').value));
   $('live-setup').addEventListener('click', openSettings);
   $('btn-end').addEventListener('click', gotoEnd);
   $('btn-live').addEventListener('click', () => startLive());
@@ -1951,7 +2063,13 @@ async function pollConn() {
   try {
     const st = await api('/api/state');
     ready = st.clientReady;
-    if (ready) setConn('ok', 'Đã kết nối MinIO');
+    if (ready) {
+      setConn('ok', 'Đã kết nối MinIO');
+      if (!S.bucketsAsked) {
+        S.bucketsAsked = true;
+        api('/api/buckets').then((r) => fillBucketDatalist('st-buckets', r.buckets)).catch(() => { S.bucketsAsked = false; });
+      }
+    }
     else if (st.connecting) setConn('busy', 'Đang kết nối MinIO…');
     else if (!st.configured) setConn('err', 'Chưa cấu hình MinIO');
     else setConn('err', 'Không kết nối được MinIO — đang tự thử lại', st.connError);

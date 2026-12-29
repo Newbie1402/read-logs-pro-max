@@ -18,6 +18,7 @@ Một file nhị phân duy nhất ~9 MB, không cần cài đặt gì thêm, RAM
 
 ### Xem log
 - Hai tab **Log theo ngày** (MinIO) và **Realtime** (Dozzle) trên đầu trang: bấm để chuyển qua lại, mỗi bên giữ nguyên bộ lọc và vị trí đang đọc.
+- **Đổi nhanh service** bằng ô chọn cạnh logo: đang xem Realtime thì đổi container, đang xem Log theo ngày thì đổi bucket (app tự quét và mở cùng khoảng ngày). Bộ lọc đang dùng được giữ nguyên.
 - Mở realtime hoặc file nặng có màn hình chờ (bấm **Hủy** hoặc `Esc` để dừng). Luồng realtime bị đóng do máy ngủ lâu thì app tự nối lại và giữ nguyên bộ lọc.
 - Chọn khoảng ngày + nút nhanh **24 giờ / 7 ngày / 30 ngày** → Quét → Tải & mở. File gộp theo đúng thứ tự thời gian.
 - Trình đọc **virtualized** — vài triệu dòng vẫn cuộn mượt (chỉ render và giữ trong RAM phần đang nhìn, kể cả khi đang lọc).
@@ -40,7 +41,7 @@ Một file nhị phân duy nhất ~9 MB, không cần cài đặt gì thêm, RAM
 ### JSON trong log
 - **Rê chuột** vào đoạn `{...}` → xem nhanh ở panel bên phải.
 - **Bấm** vào đoạn → mở **popup** giữa màn hình.
-- 2 chế độ xem **Bảng** (khóa/giá trị) hoặc **JSON** (format có màu) — lựa chọn được ghi nhớ.
+- 2 chế độ xem **Bảng** (kiểu Preview của Postman: mảng object thành dòng/cột, dữ liệu lồng nhau thành bảng con) hoặc **JSON** (format có màu) — lựa chọn được ghi nhớ.
 - **Tìm trong JSON** ở cả khung bên phải lẫn popup: gõ tên trường, `Enter` / `Shift+Enter` để tới chỗ sau / trước.
 - Ghim panel (đang tìm thì tự ghim), copy JSON gốc.
 - **So sánh 2 JSON**: bấm nút mũi tên hai chiều ở dòng thứ nhất rồi dòng thứ hai (hoặc mở **So sánh JSON** trên thanh công cụ và dán tay); chỗ khác giá trị, thiếu, thừa được tô màu.

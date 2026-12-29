@@ -408,10 +408,21 @@ func (a *App) handleSaveConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	a.cfg.Apply(fields)
 
-	// kết nối lại theo cấu hình mới (S3 API trực tiếp hoặc qua Console)
-	if err := a.connect(); err != nil {
-		fail(w, 502, err)
-		return
+	// chỉ đổi bucket: dùng lại kết nối đang có, đăng nhập + dò lại mất cả chục giây
+	_, bucketSet := fields[config.KeyBucket]
+	reused := false
+	a.mu.Lock()
+	if bucketSet && len(fields) == 1 && a.client != nil {
+		a.client = a.client.WithBucket(fields[config.KeyBucket])
+		reused = true
+	}
+	a.mu.Unlock()
+	// còn lại: kết nối lại theo cấu hình mới (S3 API trực tiếp hoặc qua Console)
+	if !reused {
+		if err := a.connect(); err != nil {
+			fail(w, 502, err)
+			return
+		}
 	}
 
 	if changedAuth {
@@ -627,7 +638,7 @@ func (a *App) handleScan(w http.ResponseWriter, r *http.Request) {
 	files := make([]ScanFile, 0, len(objs))
 	var total, cachedCount int64
 	for _, o := range objs {
-		cached := st.HasManifest(o.Key, o.Size)
+		cached := st.HasManifest(store.CacheKey(c.Bucket(), o.Key), o.Size)
 		if cached {
 			cachedCount++
 		}
