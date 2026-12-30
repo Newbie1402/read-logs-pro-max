@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -75,6 +76,33 @@ func (f *liveFeed) usage() map[string]float64 {
 		memLimit = 0
 	}
 	return map[string]float64{"cpu": cpu, "cpuLimit": cpuLimit, "memoryUsage": mem, "memoryLimit": memLimit}
+}
+
+var longHex = regexp.MustCompile(`[0-9a-f]{12,}`)
+
+// imageTag rút phiên bản từ tên image: "ghcr.io/x/app:v1.8.62-8690c25d21ed…" → "v1.8.62-8690c25".
+func imageTag(image string) string {
+	ref, digest, _ := strings.Cut(image, "@")
+	tag := ref[strings.LastIndex(ref, "/")+1:] // dấu ":" trước "/" là cổng của registry
+	if _, t, ok := strings.Cut(tag, ":"); ok {
+		tag = t
+	} else if digest != "" {
+		tag = digest
+	}
+	return longHex.ReplaceAllStringFunc(tag, func(h string) string { return h[:7] })
+}
+
+// versions: phiên bản và tên image đầy đủ của các replica, bỏ trùng. Gọi khi đang giữ f.mu.
+func (f *liveFeed) versions() (tags, images string) {
+	var ts, is []string
+	for _, c := range f.cts {
+		if c.Image != "" {
+			ts, is = append(ts, imageTag(c.Image)), append(is, c.Image)
+		}
+	}
+	slices.Sort(ts)
+	slices.Sort(is)
+	return strings.Join(slices.Compact(ts), " + "), strings.Join(slices.Compact(is), "\n")
 }
 
 func (f *liveFeed) setStatus(s string) {

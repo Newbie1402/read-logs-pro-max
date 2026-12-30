@@ -57,6 +57,11 @@ type App struct {
 	lives        map[string]*liveFeed // session ID → luồng Dozzle realtime
 	shutdownCh   chan struct{}
 	shutdownOnce sync.Once
+
+	ExitWithLastTab bool // đóng tab cuối cùng thì thoát app
+	tabMu           sync.Mutex
+	tabs            int
+	tabTimer        *time.Timer
 }
 
 func New(cfg *config.Config, st *store.Store, webFS embed.FS, authPass string) (*App, error) {
@@ -224,6 +229,7 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("POST /api/test", a.handleTest)
 	mux.HandleFunc("GET /api/buckets", a.handleBuckets)
 	mux.HandleFunc("POST /api/pick-folder", a.handlePickFolder)
+	mux.HandleFunc("POST /api/copy-file", a.handleCopyFile)
 	mux.HandleFunc("GET /api/dates", a.handleDates)
 	mux.HandleFunc("POST /api/scan", a.handleScan)
 	mux.HandleFunc("POST /api/load", a.handleLoad)
@@ -240,6 +246,7 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("POST /api/import-local", a.handleImportLocal)
 	mux.HandleFunc("POST /api/import-upload", a.handleImportUpload)
 	mux.HandleFunc("POST /api/shutdown", a.handleShutdown)
+	mux.HandleFunc("GET /api/alive", a.handleAlive)
 	mux.HandleFunc("GET /api/live/containers", a.handleLiveContainers)
 	mux.HandleFunc("POST /api/live/start", a.handleLiveStart)
 
@@ -250,14 +257,21 @@ func (a *App) Routes() http.Handler {
 // ShutdownRequested cho phép main dừng HTTP server theo yêu cầu từ UI local.
 func (a *App) ShutdownRequested() <-chan struct{} { return a.shutdownCh }
 
+// isLocal: app chỉ nghe trên máy này → máy chạy server chính là máy người dùng.
+func (a *App) isLocal() bool {
+	return a.cfg.Host == "127.0.0.1" || a.cfg.Host == "localhost" || a.cfg.Host == "::1"
+}
+
 func (a *App) handleShutdown(w http.ResponseWriter, _ *http.Request) {
-	if a.cfg.Host != "127.0.0.1" && a.cfg.Host != "localhost" && a.cfg.Host != "::1" {
+	if !a.isLocal() {
 		fail(w, http.StatusForbidden, fmt.Errorf("chỉ được thoát từ app local"))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-	a.shutdownOnce.Do(func() { close(a.shutdownCh) })
+	a.requestShutdown()
 }
+
+func (a *App) requestShutdown() { a.shutdownOnce.Do(func() { close(a.shutdownCh) }) }
 
 // ---------- auth gate (VPS mode) ----------
 
@@ -728,7 +742,8 @@ func (a *App) handleSessionInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	if feed != nil {
 		feed.mu.Lock()
-		resp["live"] = map[string]any{"container": feed.name, "status": feed.status, "stats": feed.usage()}
+		version, image := feed.versions()
+		resp["live"] = map[string]any{"container": feed.name, "status": feed.status, "stats": feed.usage(), "version": version, "image": image}
 		feed.mu.Unlock()
 	}
 	writeJSON(w, 200, resp)
