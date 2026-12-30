@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 globalThis.esc = (s) => String(s).replace(/</g, '&lt;');
 globalThis.colorJson = globalThis.esc;
-const { jsonTable } = require('../web/jsontable.js');
+const { jsonTable, jsonTree } = require('../web/jsontable.js');
 
 test('mảng object phẳng: gộp cột của mọi phần tử, thiếu khóa thì ô trống', () => {
   assert.equal(jsonTable([{ a: 1 }, { b: ['x'] }]),
@@ -27,4 +27,12 @@ test('mảng 1 phần tử hoặc phần tử có object lồng nhau thì xếp 
 test('khóa và giá trị được escape', () => {
   assert.ok(!jsonTable([{ '<i>': '<b>' }, { '<i>': { '<i>': '<b>' } }]).match(/<i>|<b>/));
   assert.ok(!jsonTable([{ '<i>': '<b>' }, {}]).match(/<i>|<b>/));
+});
+
+test('JSON gốc: object, mảng thành mục đóng/mở; rỗng hoặc ngoặc trong chuỗi thì không', () => {
+  assert.equal(jsonTree({ a: [{}], b: '{' }),
+    '<details open><summary class="jl" data-end="}">{</summary>' +
+    '<details open><summary class="jl" data-end="]">  "a": [</summary>' +
+    '<div class="jl">    {}</div><div class="jl">  ],</div></details>' +
+    '<div class="jl">  "b": "{"</div><div class="jl">}</div></details>');
 });

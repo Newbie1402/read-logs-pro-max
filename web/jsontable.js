@@ -19,4 +19,14 @@ function jsonTable(v, nested = false) {
     : `<tr><td colspan="2"><details open><summary>${esc(k)}</summary>${jsonTable(x, true)}</details></td></tr>`)).join('') + '</table>';
 }
 
-if (typeof module !== 'undefined') module.exports = { jsonTable };
+// JSON gốc: mỗi dòng 1 khối (để đánh dấu dòng khớp khi tìm), mỗi object / mảng là 1 mục đóng/mở
+function jsonTree(v) {
+  return JSON.stringify(v, null, 2).split('\n').map((l) => {
+    const html = colorJson(l), last = l.at(-1);
+    // chuỗi luôn kết thúc bằng " nên { [ ở cuối dòng chắc chắn là mở khối
+    if (last === '{' || last === '[') return `<details open><summary class="jl" data-end="${last === '{' ? '}' : ']'}">${html}</summary>`;
+    return `<div class="jl">${html}</div>` + (/^\s*[}\]]/.test(l) ? '</details>' : '');
+  }).join('');
+}
+
+if (typeof module !== 'undefined') module.exports = { jsonTable, jsonTree };

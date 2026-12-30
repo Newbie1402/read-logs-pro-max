@@ -756,8 +756,7 @@ function renderJsonBody(text, view) {
   let v;
   try { v = JSON.parse(text); } catch (_) { return esc(text); }
   if (view === 'table') return jsonTable(v);
-  // mỗi dòng 1 khối để đánh dấu được dòng khớp khi tìm
-  return colorJson(JSON.stringify(v, null, 2)).split('\n').map((l) => `<div class="jl">${l}</div>`).join('');
+  return jsonTree(v);
 }
 
 // hover: chỉ cập nhật panel khi panel đang mở (hoặc chưa từng bị tắt)
