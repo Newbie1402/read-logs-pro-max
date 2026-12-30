@@ -540,6 +540,14 @@ body.col-drag { cursor: col-resize; user-select: none; }
 #jp-body th.k, .jmodal-card th.k { color: var(--key); text-transform: none; letter-spacing: 0; white-space: nowrap; }
 .v { width: max-content; max-width: 360px; } /* cột không bị bóp nhỏ, bảng rộng thì cuộn ngang */
 #jp-body summary, #jm-body summary { cursor: pointer; padding: 1px 2px; color: var(--accent); font-weight: 600; }
+:is(#jp-body, #jm-body) .jl { position: relative; padding: 0 0 0 16px; }
+:is(#jp-body, #jm-body) summary.jl { display: block; color: inherit; font-weight: inherit; }
+summary.jl::-webkit-details-marker { display: none; }
+summary.jl::before { content: "▼"; position: absolute; left: 2px; color: var(--dim); font-size: .75em; line-height: inherit; }
+details:not([open]) > summary.jl::before { content: "▶"; }
+details:not([open]) > summary.jl::after { content: " … " attr(data-end); color: var(--dim); }
+summary.jl:hover { background: var(--bg3); }
+summary.jl:hover::before { color: var(--accent); }
 details > table { margin: 4px 0 4px; }
 details:has(> table) { padding-left: 4px; }
 
