@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Log Viewer — MinIO Logs</title>
+<title>Log Viewer</title>
+<script>document.documentElement.dataset.theme = localStorage.getItem('lv-theme') || 'dark'; // đặt trước khi vẽ để không chớp màu</script>
 <link rel="stylesheet" href="style.css">
-<link rel="icon" href="data:,">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
 </head>
 <body>
 
@@ -132,7 +133,7 @@
     </div>
     <div class="tool-right">
       <button id="btn-end" title="Nhảy tới dòng cuối">Về cuối</button>
-      <button id="btn-follow" class="hidden" title="Tự kéo theo log mới nhất — cuộn lên để tạm dừng, cuộn xuống đáy hoặc bấm để tiếp">Tự kéo</button>
+      <button id="btn-follow" class="hidden">LIVE</button>
       <button id="btn-compare" title="Mở khung so sánh 2 JSON — dán tay, hoặc chọn từ 2 dòng log">So sánh JSON</button>
       <details id="view-menu" class="menu">
         <summary>Hiển thị</summary>
@@ -141,6 +142,21 @@
           <button id="btn-meta" class="switch">Cột Thread &amp; Logger</button>
           <button id="btn-tz" class="switch" title="Tắt: hiển thị theo giờ máy">Giờ UTC</button>
           <button id="btn-json" class="switch" title="Khung xem JSON bên phải (rê chuột vào đoạn JSON để xem nhanh)">Khung JSON bên phải</button>
+          <div class="menu-row">Cỡ chữ log
+            <span class="stepper">
+              <button id="btn-fs-down" class="small" title="Alt+− / ⌥−" aria-label="Giảm cỡ chữ log">A−</button>
+              <output id="fs-val" aria-live="polite"></output>
+              <button id="btn-fs-up" class="small" title="Alt+= / ⌥=" aria-label="Tăng cỡ chữ log">A+</button>
+            </span>
+          </div>
+          <label class="menu-row">Bảng màu
+            <select id="theme">
+              <option value="dark">Tối</option>
+              <option value="soft">Tối dịu mắt</option>
+              <option value="light">Sáng</option>
+              <option value="colorblind">Mù màu đỏ–lục</option>
+            </select>
+          </label>
           <label class="jumpl">Đến dòng <input id="jump-line" type="number" min="1" placeholder="Số dòng, Enter"></label>
         </div>
       </details>
@@ -157,6 +173,7 @@
   </section>
   <div id="statusbar">
     <div id="sess-info"></div>
+    <code id="live-ver" class="hidden"></code>
     <div id="filter-bar" class="hidden">
       <span id="filter-text"></span>
       <button id="btn-export-filter" class="small" title="Tải toàn bộ kết quả lọc thành file .txt.gz">Xuất .txt.gz</button>
@@ -180,6 +197,7 @@
       <div id="viewport" tabindex="0">
         <div id="spacer"><div id="blocks"></div></div>
       </div>
+      <button id="btn-new" class="hidden" title="Về dòng mới nhất và tiếp tục LIVE"></button>
       <div id="pane-msg" class="hidden" role="status"></div>
     </div>
     <aside id="json-panel" class="hidden">
@@ -193,11 +211,18 @@
         </div>
         <button id="jp-pin" aria-pressed="false" title="Giữ nguyên JSON này khi rê chuột qua đoạn khác">Ghim</button>
         <button id="jp-copy" title="Copy JSON gốc">Copy</button>
+        <button id="jp-file" title="Copy thành file .json để dán vào khung chat">File</button>
+        <button id="jp-help" aria-label="Hướng dẫn" aria-describedby="jp-hint">?</button>
         <button id="jp-close" class="close-x" aria-label="Đóng">✕</button>
+        <ul id="jp-hint" class="muted small" role="tooltip">
+          <li>Rê chuột vào đoạn <code>{...}</code> để xem nhanh</li>
+          <li>Bấm vào đoạn để mở popup</li>
+          <li>Bấm vào số để tính nhanh</li>
+          <li>Kéo mép cột ở header log để đổi độ rộng</li>
+        </ul>
       </div>
       <div class="find-box" data-find="jp"></div>
       <div id="jp-body"></div>
-      <div class="jp-hint muted small">Rê chuột vào đoạn <code>{...}</code> để xem nhanh · <b>bấm</b> vào đoạn để mở popup · bấm vào <b>số</b> để tính nhanh · kéo mép cột ở header để đổi độ rộng</div>
     </aside>
   </div>
 </main>
@@ -227,7 +252,8 @@
         <button data-v="table">Bảng</button>
         <button data-v="json">JSON</button>
       </div>
-      <button id="jm-copy">Copy</button>
+      <button id="jm-copy" title="Copy đoạn JSON gốc">Copy</button>
+      <button id="jm-file" title="Copy thành file .json để dán vào khung chat">Copy file</button>
       <button id="jm-close" class="close-x" aria-label="Đóng">✕</button>
     </div>
     <div class="find-box" data-find="jm"></div>

@@ -43,15 +43,23 @@ make_windows_icon() {
 	tmp="${TMPDIR:-/tmp}/LogViewer-win-icon"
 	rm -rf "$tmp"
 	mkdir -p "$tmp"
-for size in 16 32 48 256; do
+	# cỡ nhỏ dùng BMP: Windows không phải chỗ nào cũng vẽ được PNG dưới 256px
+	for size in 16 32 48 256; do
 		sips -z "$size" "$size" -s format png macos/LogViewer.svg --out "$tmp/icon-$size.png" >/dev/null
-done
+		[ "$size" = 256 ] || sips -s format ico "$tmp/icon-$size.png" --out "$tmp/icon-$size.ico" >/dev/null
+	done
 	python3 - "$tmp" "dist/LogViewer.ico" <<'PY'
 import os
 import struct, sys
 root = sys.argv[1]
 sizes = (16, 32, 48, 256)
-images = [open(os.path.join(root, f'icon-{size}.png'), 'rb').read() for size in sizes]
+def load(size):
+    if size == 256:
+        return open(os.path.join(root, 'icon-256.png'), 'rb').read()
+    ico = open(os.path.join(root, f'icon-{size}.ico'), 'rb').read()
+    length, start = struct.unpack_from('<II', ico, 14)
+    return ico[start:start + length]
+images = [load(size) for size in sizes]
 offset = 6 + 16 * len(images)
 with open(sys.argv[2], 'wb') as f:
     f.write(struct.pack('<HHH', 0, 1, len(images)))
@@ -66,12 +74,23 @@ PY
 
 build_windows() {
 	if command -v rsrc >/dev/null 2>&1 && [ -f dist/LogViewer.ico ]; then
-		rsrc -ico dist/LogViewer.ico -o LogViewer_windows_amd64.syso
+		rsrc -manifest windows/LogViewer.manifest -ico dist/LogViewer.ico -o LogViewer_windows_amd64.syso
 	elif command -v windres >/dev/null 2>&1 && [ -f dist/LogViewer.ico ]; then
 		windres -O coff windows/LogViewer.rc -o LogViewer_windows_amd64.syso
+	else
+		echo "!!! Bản Windows sẽ KHÔNG có icon. Cài rsrc: go install github.com/akavel/rsrc@latest"
 	fi
 	GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/LogViewer-Windows-amd64.exe .
 	rm -f LogViewer_windows_amd64.syso
+
+	# gói gửi cho máy khác (cố ý không kèm .env vì chứa mật khẩu)
+	bundle="dist/LogViewer-Windows"
+	rm -rf "$bundle" "$bundle.zip"
+	mkdir -p "$bundle"
+	cp dist/LogViewer-Windows-amd64.exe "$bundle/LogViewer.exe"
+	awk '{ printf "%s\r\n", $0 }' "windows/Cai dat.cmd" > "$bundle/Cai dat.cmd" # cmd.exe cần xuống dòng CRLF
+	(cd dist && zip -qr LogViewer-Windows.zip LogViewer-Windows)
+	rm -rf "$bundle"
 }
 
 make_linux_bundle() {

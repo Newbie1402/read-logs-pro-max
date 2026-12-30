@@ -122,10 +122,43 @@ const S = {
   searchSeq: 0,      // chỉ nhận kết quả của lần tìm mới nhất
   scanning: false,
   scanRange: null,
+  conn: { state: 'busy', text: 'Đang kết nối MinIO…' },
+  fs: 12,            // cỡ chữ vùng log (px)
+  unseen: 0,         // số dòng realtime về trong lúc tạm dừng
+  freshFrom: 0,      // dòng từ đây trở đi là vừa về
+  freshUntil: 0,
   bucketsAsked: false,
   segLock: 0,        // chống nhảy đoạn liên tục
 };
 const SEG = 300000; // số entry tối đa mỗi đoạn (giữ chiều cao scroll < ~14M px, an toàn mọi trình duyệt)
+
+// ---------- cỡ chữ vùng log + JSON ----------
+function setFontSize(n) {
+  n = Math.min(16, Math.max(11, n || 12));
+  const ratio = n / S.fs, vp = $('viewport'), top = vp.scrollTop;
+  const edge = vp.getBoundingClientRect().top;
+  // dòng đang ở mép trên: giữ nguyên chỗ sau khi đổi cỡ
+  const anchor = [...document.querySelectorAll('#viewport .entry')].find((e) => e.getBoundingClientRect().bottom > edge);
+  const y = anchor && anchor.getBoundingClientRect().top;
+  S.fs = n;
+  document.documentElement.style.setProperty('--log-fs', n + 'px');
+  applyColW();
+  $('fs-val').textContent = n + 'px';
+  $('btn-fs-down').disabled = n === 11;
+  $('btn-fs-up').disabled = n === 16;
+  localStorage.setItem('lv-fs', n);
+  if (ratio === 1 || !S.session) return;
+  // co giãn chiều cao đã biết theo cùng tỉ lệ, rồi đo lại phần đang hiện
+  S.heights = S.heights.map((h) => h * ratio);
+  S.offsetsDirty = true;
+  S.maxW = 0;
+  $('spacer').style.width = '';
+  ensureOffsets();
+  vp.scrollTop = top * ratio;
+  for (const [i, blk] of S.blocks) if (blk.filled) measure(blk, i);
+  render();
+  if (anchor && anchor.isConnected && !following()) vp.scrollTop += anchor.getBoundingClientRect().top - y;
+}
 
 // ---------- độ rộng cột ----------
 const COL_MIN = { ln: 34, ts: 80, lv: 46, th: 56, lg: 56 };
@@ -142,16 +175,13 @@ function loadColW() {
 function applyColW() {
   const w = S.colw;
   const root = document.documentElement.style;
-  root.setProperty('--c-ln', w.ln + 'px');
-  root.setProperty('--c-ts', w.ts + 'px');
-  root.setProperty('--c-lv', w.lv + 'px');
-  root.setProperty('--c-th', w.th + 'px');
-  root.setProperty('--c-lg', w.lg + 'px');
+  // S.colw là bề rộng ở cỡ chữ 12px, cột nở theo cỡ chữ đang chọn
+  for (const k of Object.keys(COL_MIN)) root.setProperty('--c-' + k, w[k] * S.fs / 12 + 'px');
 }
 
 function initColumns() {
   S.colw = loadColW() || { ln: 48, ts: 128, lv: 50, th: 180, lg: 220 };
-  applyColW();
+  setFontSize(+localStorage.getItem('lv-fs')); // gồm cả applyColW
   document.querySelectorAll('#loghead .grip').forEach((grip) => {
     grip.addEventListener('mousedown', (e) => {
       e.preventDefault();
@@ -161,7 +191,7 @@ function initColumns() {
       grip.classList.add('drag');
       document.body.classList.add('col-drag');
       const onMove = (ev) => {
-        const nw = Math.max(COL_MIN[col], Math.min(COL_MAX[col], startW + (ev.clientX - startX)));
+        const nw = Math.max(COL_MIN[col], Math.min(COL_MAX[col], startW + (ev.clientX - startX) * 12 / S.fs));
         if (nw !== S.colw[col]) {
           S.colw[col] = nw;
           applyColW();
@@ -194,7 +224,7 @@ function origIdx(pos) { return S.mode === 'filter' ? S.filterIds[pos] : pos; }
 
 // ---------- virtualized list ----------
 // chiều cao ƯỚC LƯỢNG CỦA 1 BLOCK (B entries) — dùng trước khi đo thật
-function estimateBlockH() { return (S.wrap ? 30 : 21) * B; }
+function estimateBlockH() { return (S.wrap ? 30 : 21) * B * S.fs / 12; }
 
 function resetViewData(keepScroll) {
   for (const [, blk] of S.blocks) blk.el.remove();
@@ -205,7 +235,7 @@ function resetViewData(keepScroll) {
   S.offsets = [];
   S.offsetsDirty = true;
   S.maxW = 0;
-  if (!keepScroll) $('viewport').scrollTop = 0;
+  if (!keepScroll) { $('viewport').scrollTop = 0; S.unseen = 0; renderUnseen(); }
   $('spacer').style.width = '';
   scheduleRender();
 }
@@ -339,7 +369,9 @@ function fillBlock(i, blk) {
     const pos = from + k;
     const e = entryAt(pos);
     if (!e) break;
-    frag.appendChild(buildEntryEl(e, pos, origIdx(pos)));
+    const row = buildEntryEl(e, pos, origIdx(pos));
+    if (e.i >= S.freshFrom && Date.now() < S.freshUntil) row.classList.add('fresh');
+    frag.appendChild(row);
   }
   blk.el.textContent = '';
   blk.el.appendChild(frag);
@@ -929,7 +961,7 @@ function applyTz() {
   resetViewData(true);
 }
 
-// CPU / RAM của container đang xem realtime (cộng mọi replica); nền ô đầy dần theo giới hạn
+// CPU / RAM của container đang xem realtime (cộng mọi replica); vạch dưới ô dài dần theo giới hạn
 function renderStats() {
   const st = S.session && S.session.live && S.session.live.stats;
   $('stats').classList.toggle('hidden', !st);
@@ -938,6 +970,7 @@ function renderStats() {
     $(id).innerHTML = text + (max ? `<i> / ${max}</i>` : ''); // màn hình hẹp ẩn phần giới hạn, rê chuột vẫn thấy
     $(id).title = $(id).textContent;
     $(id).style.setProperty('--pct', Math.min(100, pct || 0) + '%');
+    $(id).classList.toggle('warm', pct >= 80 && pct < 90);
     $(id).classList.toggle('hot', pct >= 90);
   };
   // Docker tính 100% cho mỗi core
@@ -948,9 +981,15 @@ function renderStats() {
 function updateSessInfo() {
   const s = S.session;
   renderStats();
+  renderConn();
+  const ver = s && s.live && s.live.version;
+  $('live-ver').classList.toggle('hidden', !ver);
+  if (ver && $('live-ver').textContent !== ver) $('live-ver').textContent = ver;
+  if (ver) $('live-ver').title = s.live.image;
   updatePane();
   if (!s) { $('sess-info').textContent = ''; return; }
   if (s.live) {
+    $('btn-follow').classList.toggle('stale', s.live.status.startsWith('lỗi')); // mất luồng thì không nháy như đang chạy
     $('sess-info').textContent = `LIVE · ${s.live.container} · ${s.live.status} · ${s.total.toLocaleString('vi-VN')} dòng (${fmtBytes(s.totalBytes)})`;
     return;
   }
@@ -1012,6 +1051,7 @@ function syncTabs() {
   }
   syncSvc();
   renderStats();
+  renderConn();
 }
 
 // nhớ bộ lọc + vị trí cuộn của phiên đang xem
@@ -1083,8 +1123,25 @@ function setFollow(on) {
   S.follow = on;
   const b = $('btn-follow');
   b.classList.toggle('on', on);
-  b.textContent = on ? 'Đang tự kéo' : 'Tự kéo';
+  b.textContent = on ? 'LIVE' : 'Tạm dừng';
+  b.title = on ? 'Đang bám theo log mới nhất, cuộn lên để tạm dừng' : 'Bấm để về dòng mới nhất và tiếp tục LIVE';
+  if (on) S.unseen = 0;
+  renderUnseen();
   if (on) scheduleRender();
+}
+
+// nút nổi khi đang tạm dừng: số dòng đã về mà chưa xem
+function renderUnseen() {
+  const b = $('btn-new');
+  b.classList.toggle('hidden', !(S.session && S.session.live) || S.follow);
+  b.textContent = S.unseen ? `↓ ${S.unseen.toLocaleString('vi-VN')} dòng mới` : '↓';
+}
+
+// log mới về: đang tạm dừng thì đếm, đang LIVE thì đánh dấu để nháy (về dồn dập thì thôi cho đỡ rối)
+function noteNewRows(added, firstId) {
+  if (added <= 0) return;
+  if (!S.follow) { S.unseen += added; renderUnseen(); }
+  else if (firstId && added <= B) { S.freshFrom = firstId; S.freshUntil = Date.now() + 1500; }
 }
 
 // ---------- realtime (Dozzle) ----------
@@ -1151,7 +1208,7 @@ async function livePoll() {
       // chỉ tìm phần mới (từ dòng cuối cũ — có thể chưa ghi xong) rồi nối vào kết quả đang có
       const q = $('search').value.trim();
       const from = Math.max(0, oldTotal - 1);
-      const list = S.filterIds;
+      const list = S.filterIds, before = list.length;
       const r = await api(`/api/session/${info.id}/search?q=${encodeURIComponent(q)}&level=${encodeURIComponent(S.level)}&max=100000&from=${from}`);
       if (S.mode !== 'filter' || S.filterIds !== list) return; // người dùng đã tìm cái khác
       let keep = list.length;
@@ -1162,9 +1219,11 @@ async function livePoll() {
       }
       list.length = keep;
       for (const i of r.ids) list.push(i);
+      noteNewRows(list.length - before, oldTotal);
       S.filterLabel = filterLabel({ total: keep + r.total, truncated: r.truncated }, q, S.level);
       $('filter-text').textContent = S.filterLabel;
     } else {
+      noteNewRows(info.total - oldTotal, oldTotal);
       if (following() && info.total - S.segStart > SEG) { setSegment(Math.floor((info.total - 1) / SEG) * SEG); return; }
     }
     for (let i = S.heights.length; i < nBlocks(); i++) S.heights[i] = estimateBlockH();
@@ -1182,6 +1241,7 @@ async function livePoll() {
     }
     S.session = prev; // chưa nối được phần mới: lần sau hỏi lại từ đúng chỗ này
     $('sess-info').textContent = `LIVE · ${prev.live.container} · mất kết nối, đang tự thử lại…`;
+    $('btn-follow').classList.add('stale');
   } finally {
     S.livePolling = false;
     fastPoll();
@@ -1789,7 +1849,7 @@ function initCalc() {
     calcOp = b.dataset.v;
     setSegState($('calc-op'), calcOp);
   }));
-  $('calc-copy').addEventListener('click', () => copyJson(String(calc($('calc-q').value)), 'Đã copy kết quả'));
+  $('calc-copy').addEventListener('click', () => copyJson(String(calc($('calc-q').value)), $('calc-copy')));
   $('calc-close').addEventListener('click', () => {
     $('calc-q').value = '';
     calcOp = '+';
@@ -1798,9 +1858,38 @@ function initCalc() {
   });
 }
 
-async function copyJson(text, done = 'Đã copy JSON') {
-  try { await navigator.clipboard.writeText(text); toast(done); }
+// báo ngay trên nút vừa bấm, 1,5 giây sau trả lại chữ cũ
+function flashDone(btn) {
+  clearTimeout(btn.doneTimer);
+  btn.dataset.label ||= btn.textContent;
+  btn.textContent = '✓ Đã copy';
+  btn.classList.add('done');
+  btn.doneTimer = setTimeout(() => { btn.textContent = btn.dataset.label; btn.classList.remove('done'); }, 1500);
+}
+
+async function copyJson(text, btn) {
+  try { await navigator.clipboard.writeText(text); flashDone(btn); }
   catch (_) { toast('Không copy được', true); }
+}
+
+// gói JSON thành file .json trong clipboard để dán vào khung chat; server ở máy khác thì tải file về
+async function copyJsonFile(text, btn) {
+  if (!text) return;
+  btn.disabled = true;
+  try {
+    const r = await api('/api/copy-file', { method: 'POST', body: JSON.stringify({ json: text }) });
+    if (r.copied) { flashDone(btn); toast(`Đã copy ${r.name}, dán vào khung chat để gửi`); return; }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([r.text], { type: 'application/json' }));
+    a.download = r.name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    toast(`Không đặt được file vào clipboard, đã tải ${r.name} về máy`);
+  } catch (err) {
+    toast('Copy file lỗi: ' + err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 async function quitApp() {
@@ -1884,7 +1973,12 @@ function wire() {
     if (S.follow && ['ArrowUp', 'PageUp', 'Home'].includes(e.key)) setFollow(false);
   });
   $('btn-follow').addEventListener('click', () => gotoEnd());
-  window.addEventListener('resize', scheduleRender);
+  $('btn-new').addEventListener('click', gotoEnd);
+  // vùng log đổi kích thước (cửa sổ, đóng/mở khung JSON): chữ xuống dòng khác đi nên phải đo lại chiều cao
+  new ResizeObserver(() => {
+    for (const [i, blk] of S.blocks) if (blk.filled) measure(blk, i);
+    scheduleRender();
+  }).observe(vp);
   vp.addEventListener('mouseover', (e) => {
     const ch = e.target.closest && e.target.closest('.jch');
     if (ch) hoverJson(ch.textContent, ch);
@@ -1935,7 +2029,8 @@ function wire() {
     S.panelDismissed = true; // tắt rồi thì hover không tự bật lại
   });
   $('jp-pin').addEventListener('click', () => { if (S.currentJson) setPin(!S.pinned); });
-  $('jp-copy').addEventListener('click', () => copyJson(S.currentJson));
+  $('jp-copy').addEventListener('click', () => copyJson(S.currentJson, $('jp-copy')));
+  $('jp-file').addEventListener('click', () => copyJsonFile(S.currentJson, $('jp-file')));
   $('jp-seg').querySelectorAll('button').forEach((b) => {
     b.addEventListener('click', () => {
       S.jview = b.dataset.v;
@@ -1952,7 +2047,8 @@ function wire() {
 
   // popup JSON
   $('jm-close').addEventListener('click', closeJsonModal);
-  $('jm-copy').addEventListener('click', () => copyJson(S.modalJson));
+  $('jm-copy').addEventListener('click', () => copyJson(S.modalJson, $('jm-copy')));
+  $('jm-file').addEventListener('click', () => copyJsonFile(S.modalJson, $('jm-file')));
   $('jm-seg').querySelectorAll('button').forEach((b) => {
     b.addEventListener('click', () => {
       S.jview = b.dataset.v;
@@ -1984,6 +2080,14 @@ function wire() {
   const syncJsonSwitch = () => $('btn-json').setAttribute('aria-pressed', !$('json-panel').classList.contains('hidden'));
   menu.addEventListener('toggle', syncJsonSwitch);
   document.addEventListener('click', (e) => { if (!menu.contains(e.target)) menu.open = false; });
+
+  $('btn-fs-down').addEventListener('click', () => setFontSize(S.fs - 1));
+  $('btn-fs-up').addEventListener('click', () => setFontSize(S.fs + 1));
+  $('theme').value = document.documentElement.dataset.theme;
+  $('theme').addEventListener('change', () => {
+    document.documentElement.dataset.theme = $('theme').value;
+    localStorage.setItem('lv-theme', $('theme').value);
+  });
 
   // nhảy tới dòng
   $('jump-line').addEventListener('keydown', (e) => {
@@ -2089,6 +2193,10 @@ function wire() {
   // keyboard
   window.addEventListener('keydown', (e) => {
     if (e.altKey && e.code === 'KeyZ') { e.preventDefault(); S.wrap = !S.wrap; applyWrap(); }
+    if (e.altKey && ['Equal', 'NumpadAdd', 'Minus', 'NumpadSubtract'].includes(e.code)) {
+      e.preventDefault();
+      setFontSize(S.fs + (e.code === 'Equal' || e.code === 'NumpadAdd' ? 1 : -1));
+    }
     if ((e.ctrlKey || e.metaKey) && e.code === 'KeyF' && !$('viewer').classList.contains('hidden')) {
       const open = (id) => !$(id).classList.contains('hidden');
       if (open('modal-trace') && !open('jmodal') && !open('modal-compare')) return; // khung này dùng tìm kiếm của trình duyệt
@@ -2110,13 +2218,26 @@ function wire() {
   });
 }
 
-// ---------- trạng thái kết nối MinIO ----------
+// ---------- trạng thái kết nối: MinIO, hoặc Dozzle khi đang xem realtime ----------
 function setConn(state, text, detail) {
+  S.conn = { state, text, detail };
+  renderConn();
+  document.querySelectorAll('#btn-scan, .quick').forEach((b) => { b.disabled = state === 'busy' || S.scanning; });
+}
+
+function renderConn() {
+  let { state, text, detail } = S.conn;
+  const live = S.session && S.session.live;
+  if (live && !S.appDown) {
+    detail = live.status;
+    if (detail.startsWith('lỗi:')) { state = 'err'; text = 'Dozzle lỗi — đang tự thử lại'; }
+    else if (detail.startsWith('đang kết nối')) { state = 'busy'; text = 'Đang kết nối Dozzle…'; }
+    else { state = 'ok'; text = 'Đã kết nối Dozzle'; }
+  }
   const c = $('conn');
   c.className = 'conn ' + state;
   if (c.textContent !== text) c.textContent = text;
   c.title = detail || '';
-  document.querySelectorAll('#btn-scan, .quick').forEach((b) => { b.disabled = state === 'busy' || S.scanning; });
 }
 
 async function pollConn() {
@@ -2124,6 +2245,7 @@ async function pollConn() {
   try {
     const st = await api('/api/state');
     ready = st.clientReady;
+    S.appDown = false;
     if (ready) {
       setConn('ok', 'Đã kết nối MinIO');
       if (!S.bucketsAsked) {
@@ -2136,9 +2258,22 @@ async function pollConn() {
     else setConn('err', 'Không kết nối được MinIO — đang tự thử lại', st.connError);
   } catch (err) {
     if (!$('gate').classList.contains('hidden')) return; // đăng nhập xong trang tự tải lại
+    S.appDown = true;
     setConn('err', 'Mất kết nối với app', err.message);
   }
   setTimeout(pollConn, ready ? 10000 : 1500);
+}
+
+// ---------- báo cho app biết tab còn mở (macOS: đóng tab cuối là thoát app) ----------
+async function keepAlive() {
+  for (;;) {
+    try {
+      const r = await fetch('/api/alive');
+      if (r.status !== 200) return; // app không dùng tính năng này
+      await r.text(); // treo ở đây tới khi tab đóng hoặc app tắt
+    } catch (_) { /* app vừa tắt hoặc khởi động lại */ }
+    await new Promise((ok) => setTimeout(ok, 1000));
+  }
 }
 
 // ---------- boot ----------
@@ -2153,6 +2288,9 @@ async function boot() {
   initColumns();
   wire();
   pollConn();
+  // nhiều tab chỉ cần 1 tab giữ kết nối: trình duyệt giới hạn 6 kết nối mỗi địa chỉ
+  if (navigator.locks) navigator.locks.request('lv-alive', keepAlive);
+  else keepAlive();
 
   const today = new Date();
   const ld = `${today.getFullYear()}-${p2(today.getMonth() + 1)}-${p2(today.getDate())}`;

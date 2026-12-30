@@ -27,6 +27,7 @@ type Container struct {
 	Name  string `json:"name"`
 	Host  string `json:"host"`
 	State string `json:"state"`
+	Image string `json:"image"`
 
 	CPULimit    float64 `json:"cpuLimit"`    // số core, 0 = không giới hạn
 	MemoryLimit float64 `json:"memoryLimit"` // byte, 0 = không giới hạn

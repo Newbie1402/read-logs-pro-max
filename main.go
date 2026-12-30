@@ -2,11 +2,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -41,7 +43,7 @@ func main() {
 	}
 	st, err := store.New(cfg.CacheDir)
 	if err != nil {
-		log.Fatalf("không tạo được thư mục cache %s: %v", cfg.CacheDir, err)
+		fatalf("không tạo được thư mục cache %s: %v", cfg.CacheDir, err)
 	}
 	go func() { // dọn cache có thể rất lâu với hàng nghìn file — chạy nền
 		st.RemoveTmpParts()
@@ -52,17 +54,24 @@ func main() {
 
 	app, err := server.New(cfg, st, webFS, cfg.AppPassword)
 	if err != nil {
-		log.Fatalf("khởi tạo app lỗi: %v", err)
+		fatalf("khởi tạo app lỗi: %v", err)
 	}
+	// Dock chỉ có "Bắt buộc thoát" cho app không có cửa sổ, nên trên Mac đóng tab là thoát luôn
+	app.ExitWithLastTab = runtime.GOOS == "darwin" && !*noOpen
 
+	url := fmt.Sprintf("http://localhost:%s", cfg.Port)
 	addr := net.JoinHostPort(cfg.Host, cfg.Port)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		log.Fatalf("không mở được cổng %s: %v", cfg.Port, err)
+		// bấm icon lần nữa khi app đang chạy ngầm: chỉ mở lại trình duyệt
+		if !*noOpen && isLogViewer(url) {
+			openBrowser(url)
+			return
+		}
+		fatalf("không mở được cổng %s: %v", cfg.Port, err)
 	}
 	srv := &http.Server{Handler: app.Routes(), ReadHeaderTimeout: 10 * time.Second}
 
-	url := fmt.Sprintf("http://localhost:%s", cfg.Port)
 	fmt.Printf("╔══════════════════════════════════════════╗\n")
 	fmt.Printf("║  Log Viewer %s\n", server.Version)
 	if cfg.Host == "0.0.0.0" || cfg.Host == "" {
@@ -99,6 +108,24 @@ func main() {
 	defer cancel()
 	srv.Shutdown(ctx)
 	fmt.Println("Tạm biệt! Cache log vẫn nằm ở:", cfg.CacheDir)
+}
+
+func fatalf(format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	alert(msg)
+	log.Fatal(msg)
+}
+
+// isLogViewer: thứ đang giữ cổng có phải là Log Viewer không.
+func isLogViewer(url string) bool {
+	c := http.Client{Timeout: 3 * time.Second}
+	resp, err := c.Get(url)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	head, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	return bytes.Contains(head, []byte("<title>Log Viewer"))
 }
 
 func openBrowser(url string) {

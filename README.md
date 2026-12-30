@@ -18,14 +18,16 @@ Một file nhị phân duy nhất ~9 MB, không cần cài đặt gì thêm, RAM
 
 ### Xem log
 - Hai tab **Log theo ngày** (MinIO) và **Realtime** (Dozzle) trên đầu trang: bấm để chuyển qua lại, mỗi bên giữ nguyên bộ lọc và vị trí đang đọc.
-- Xem **Realtime** thì đầu trang hiện **CPU / RAM** của container (cộng mọi replica), viền đỏ khi dùng từ 90% giới hạn.
+- Xem **Realtime** thì đầu trang hiện **CPU / RAM** của container (cộng mọi replica), chuyển vàng từ 80% và đỏ từ 90% giới hạn. Dòng LIVE có **phiên bản đang chạy** (tag của image), rê chuột để xem tên image đầy đủ.
 - **Đổi nhanh service** bằng ô chọn cạnh logo: đang xem Realtime thì đổi container, đang xem Log theo ngày thì đổi bucket (app tự quét và mở cùng khoảng ngày). Bộ lọc đang dùng được giữ nguyên.
 - Mở realtime hoặc file nặng có màn hình chờ (bấm **Hủy** hoặc `Esc` để dừng). Luồng realtime bị đóng do máy ngủ lâu thì app tự nối lại và giữ nguyên bộ lọc.
 - Chọn khoảng ngày + nút nhanh **24 giờ / 7 ngày / 30 ngày** → Quét → Tải & mở. File gộp theo đúng thứ tự thời gian.
 - Trình đọc **virtualized** — vài triệu dòng vẫn cuộn mượt (chỉ render và giữ trong RAM phần đang nhìn, kể cả khi đang lọc).
 - **Tự xuống dòng** bật/tắt (như Option+Z trong VSCode) — phím tắt `Alt+Z` / `⌥Z`.
 - **Giờ hiển thị theo giờ máy (UTC+7)** hoặc UTC gốc, đổi 1 bấm.
+- **Cỡ chữ log** 11–16px (`A−` / `A+`, chỉ đổi vùng log và JSON) và 4 **bảng màu**: Tối, Tối dịu mắt, Sáng, Mù màu đỏ–lục — đều trong menu **Hiển thị**, được ghi nhớ. ERROR có dấu ✕, WARN có dấu ▲ để không phụ thuộc vào màu.
 - Cột **Thread** và **Logger** ẩn mặc định cho rộng chỗ đọc, bật lại trong menu **Hiển thị** (app nhớ lựa chọn).
+- Realtime: nút **LIVE** nháy khi đang bám theo log mới; cuộn lên thì chuyển sang **Tạm dừng** và hiện nút `↓ N dòng mới` ở góc, bấm vào để về cuối và chạy tiếp.
 - Level có vạch màu ở đầu dòng: ERROR / WARN / INFO / DEBUG; dòng ERROR có nền gợn đỏ nhẹ.
 - Stack trace / exception được gộp vào đúng dòng log cha.
 - **Kéo giãn từng cột** (thời gian, thread, logger…) — độ rộng được ghi nhớ.
@@ -45,7 +47,7 @@ Một file nhị phân duy nhất ~9 MB, không cần cài đặt gì thêm, RAM
 - 2 chế độ xem **Bảng** (mảng object phẳng thành dòng/cột như Preview của Postman, dữ liệu lồng nhau thành mục bấm để đóng/mở) hoặc **JSON** (format có màu) — lựa chọn được ghi nhớ.
 - **Tìm trong JSON** ở cả khung bên phải lẫn popup: gõ tên trường, `Enter` / `Shift+Enter` để tới chỗ sau / trước.
 - **Tính nhanh**: bấm vào số trong JSON / Bảng / khung so sánh để đưa vào thanh tính, chọn `+ − × ÷` cho số kế tiếp, sửa tay được cả ngoặc. Phép tính được giữ khi mở JSON khác.
-- Ghim panel (đang tìm thì tự ghim), copy JSON gốc.
+- Ghim panel (đang tìm thì tự ghim), copy JSON gốc, hoặc **Copy file** để có sẵn file `.json` trong clipboard dán vào khung chat (chạy trên VPS thì tải file về).
 - **So sánh 2 JSON**: bấm nút mũi tên hai chiều ở dòng thứ nhất rồi dòng thứ hai (hoặc mở **So sánh JSON** trên thanh công cụ và dán tay); chỗ khác giá trị, thiếu, thừa được tô màu.
 
 ### Quản lý bộ nhớ
@@ -82,9 +84,12 @@ Xem `.env.example` cho đầy đủ các tùy chọn (`PORT`, `CACHE_DIR`, `KEEP
 
 ### 2. Khởi động
 
-- **macOS**: chạy `./build.sh mac-app` để tạo `dist/LogViewer.app`, sau đó kéo app này vào Dock và bấm để mở nhanh. Nút **Thoát** trong giao diện sẽ dừng server local gọn gàng, không cần quay lại Terminal bấm Ctrl+C.
+- **macOS**: chạy `./build.sh mac-app` để tạo `dist/LogViewer.app`, sau đó kéo app này vào Dock và bấm để mở nhanh. **Đóng tab trình duyệt là app tự thoát** sau khoảng 3 giây (đang mở nhiều tab thì tính tab cuối cùng, tải lại trang không bị thoát); nút **Thoát** trong giao diện vẫn thoát ngay.
 - Nếu không cần app bundle: mở Terminal, kéo file `LogViewer-macOS-arm64` (Apple Silicon) hoặc `LogViewer-macOS-amd64` (Intel) vào cửa sổ, Enter.
-- **Windows**: double-click `LogViewer-Windows-amd64.exe`; bản build có icon nhúng trực tiếp và chạy dạng GUI, không bật console đen.
+- **Windows**: gửi file `dist/LogViewer-Windows.zip`. Người nhận **giải nén**, bấm đúp `Cai dat.cmd` (không cần admin) là có icon **Log Viewer** ở Desktop và menu Start; muốn ghim xuống taskbar thì bấm chuột phải vào icon đó. App nằm ở `%LOCALAPPDATA%\Programs\LogViewer`, chạy lại `Cai dat.cmd` của bản mới để cập nhật, cấu hình được giữ nguyên.
+  - Zip không kèm `.env` vì có mật khẩu. Muốn người nhận khỏi nhập tay thì tự bỏ `.env` vào cạnh `Cai dat.cmd`.
+  - Lần đầu Windows có thể hiện "Windows protected your PC" vì app chưa ký số: bấm **More info → Run anyway**.
+  - App đang chạy ngầm mà bấm lại icon thì chỉ mở lại trình duyệt.
 - **Linux**: giải nén `LogViewer-linux-amd64.tar.gz` hoặc `LogViewer-linux-arm64.tar.gz`, chạy `./LogViewer`; file `LogViewer.desktop` dùng để tạo shortcut trong menu ứng dụng.
 
 Trình duyệt tự mở tại `http://localhost:8765` (đổi cổng bằng `PORT` trong `.env`).
@@ -114,6 +119,7 @@ Trong mỗi archive có thể chứa file `.log` và file `.gz` (log rotate) ở
 | Thao tác | Chức năng |
 |---|---|
 | `Alt+Z` (⌥Z trên Mac) | Bật/tắt tự xuống dòng |
+| `Alt+=` / `Alt+-` (⌥ trên Mac) | Tăng / giảm cỡ chữ log |
 | `Ctrl/Cmd+F` | Focus ô tìm kiếm |
 | `Esc` | Đóng modal / popup |
 | Bấm **số dòng** | Copy nguyên dòng log |

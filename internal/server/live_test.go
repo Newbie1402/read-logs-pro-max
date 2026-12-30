@@ -25,3 +25,22 @@ func TestFeedUsage(t *testing.T) {
 		t.Fatal("số đo cũ phải bị bỏ")
 	}
 }
+
+func TestFeedVersions(t *testing.T) {
+	const hash = "8690c25d21edb5d60c3aa56b70d8d774b669013c"
+	for image, want := range map[string]string{
+		"ghcr.io/x/hub:v1.8.62-" + hash:         "v1.8.62-8690c25",
+		"localhost:5000/hub:1.2@sha256:" + hash: "1.2",
+		"localhost:5000/hub":                    "hub",
+		"hub@sha256:" + hash:                    "sha256:8690c25",
+	} {
+		if got := imageTag(image); got != want {
+			t.Errorf("imageTag(%q) = %q, muốn %q", image, got, want)
+		}
+	}
+	f := &liveFeed{}
+	f.setContainers([]dozzle.Container{{ID: "a", Image: "x:2"}, {ID: "b", Image: "x:1"}, {ID: "c", Image: "x:2"}})
+	if tags, images := f.versions(); tags != "1 + 2" || images != "x:1\nx:2" {
+		t.Fatalf("versions = %q, %q", tags, images)
+	}
+}
