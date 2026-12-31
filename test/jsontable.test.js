@@ -31,8 +31,8 @@ test('khóa và giá trị được escape', () => {
 
 test('JSON gốc: object, mảng thành mục đóng/mở; rỗng hoặc ngoặc trong chuỗi thì không', () => {
   assert.equal(jsonTree({ a: [{}], b: '{' }),
-    '<details open><summary class="jl" data-end="}">{</summary>' +
-    '<details open><summary class="jl" data-end="]">  "a": [</summary>' +
-    '<div class="jl">    {}</div><div class="jl">  ],</div></details>' +
-    '<div class="jl">  "b": "{"</div><div class="jl">}</div></details>');
+    '<details open data-n="1" style="--d:0;--g:var(--g0);--w:1"><summary class="jl" data-end="}">{</summary>' +
+    '<details open data-n="2" style="--d:1;--g:var(--g1)"><summary class="jl" data-end="]">  "a": [</summary>' +
+    '<div class="jl" data-n="3">    {}</div><div class="jl" data-n="4">  ],</div></details>' +
+    '<div class="jl" data-n="5">  "b": "{"</div><div class="jl" data-n="6">}</div></details>');
 });

@@ -1841,8 +1841,29 @@ function onNumClick(e) {
   renderCalc();
 }
 
+// trỏ vào thanh dọc nào thì sáng thanh đó, trỏ vào chữ thì sáng thanh của khối trong cùng; bấm vào thanh để giữ sáng, bấm lại để tắt
+// không dùng :has(:hover) vì JSON vài chục nghìn dòng bị khựng
+function initJsonGuide(body) {
+  let act = null;
+  const light = (el) => {
+    if (el === act) return;
+    if (act) act.classList.remove('act');
+    act = el;
+    if (act) act.classList.add('act');
+  };
+  body.addEventListener('mouseover', (e) => light(e.target.closest('details[data-n][open]')));
+  body.addEventListener('mouseleave', () => light(null));
+  body.addEventListener('click', (e) => {
+    if (!e.target.matches('details[data-n]')) return; // thanh là ::after nên target là chính details, bấm chữ thì là phần tử con
+    const old = body.querySelector('.pin');
+    if (old) old.classList.remove('pin');
+    if (old !== e.target) e.target.classList.add('pin');
+  });
+}
+
 function initCalc() {
   for (const id of ['jp-body', 'jm-body', 'cmp-out']) $(id).addEventListener('click', onNumClick);
+  for (const id of ['jp-body', 'jm-body']) initJsonGuide($(id));
   $('calc-q').addEventListener('input', renderCalc);
   $('calc-op').querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
     calcOp = b.dataset.v;

@@ -21,6 +21,7 @@
   --info: #60a5fa;
   --debug: #a1a1aa;
   --key: #7dd3fc; --str: #86efac; --num: #c4b5fd; --punc: #52525b; /* JSON */
+  --g0: #8ab4e8; --g1: #d9bd7c; --g2: #7fc4a5; --g3: #d99ab8; --g4: #b0a2e0; --g5: #dba67e; /* thanh dọc nối khối JSON, lặp theo cấp lồng */
   --shadow: rgba(0, 0, 0, .45);
   --backdrop: rgba(0, 0, 0, .7);
   --ts: var(--faint);
@@ -47,6 +48,7 @@
   --live: #4fb38a; --live-fg: #74c9a5; --accent: #8cc4dd;
   --err: #e88b85; --warn: #d9b566; --info: #82aee0; --debug: #a0a6b2;
   --key: #8cc4dd; --str: #a6c99d; --num: #bcb1dc; --punc: #666c79;
+  --g0: #6f9fd0; --g1: #c9a55a; --g2: #5fae8e; --g3: #cf86a8; --g4: #9d8fd0; --g5: #cf9160;
   --shadow: rgba(0, 0, 0, .3);
 }
 :root[data-theme="light"] {
@@ -57,6 +59,7 @@
   --live: #059669; --live-fg: #047857; --accent: #0369a1;
   --err: #dc2626; --warn: #b45309; --info: #2563eb; --debug: #71717a;
   --key: #0369a1; --str: #15803d; --num: #7c3aed; --punc: #a1a1aa;
+  --g0: #5b83c9; --g1: #b5803f; --g2: #3f9478; --g3: #c2608c; --g4: #8a68c4; --g5: #cc7a45;
   --shadow: rgba(0, 0, 0, .14);
   --backdrop: rgba(0, 0, 0, .35);
 }
@@ -64,6 +67,7 @@
   --live: #38bdf8; --live-fg: #7dd3fc;
   --err: #f97316; --warn: #fde68a;
   --str: #fdba74;
+  --g0: #7cc4ea; --g1: #e0935a; --g2: #d4d4d8; --g3: #6f9be0; --g4: #e8d9a0; --g5: #8b8b94;
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -540,10 +544,26 @@ body.col-drag { cursor: col-resize; user-select: none; }
 #jp-body th.k, .jmodal-card th.k { color: var(--key); text-transform: none; letter-spacing: 0; white-space: nowrap; }
 .v { width: max-content; max-width: 360px; } /* cột không bị bóp nhỏ, bảng rộng thì cuộn ngang */
 #jp-body summary, #jm-body summary { cursor: pointer; padding: 1px 2px; color: var(--accent); font-weight: 600; }
-:is(#jp-body, #jm-body) .jl { position: relative; padding: 0 0 0 16px; }
+:is(#jp-body, #jm-body) .jl { /* số dòng | nút ▼ | nội dung; dòng dài xuống hàng thì thụt vào sau thanh dọc */
+  --i: calc(var(--d, 0) + 1);
+  position: relative; padding: 0 0 0 calc(var(--w, 1) * 1ch + 24px + var(--i) * 2ch + 2ch); text-indent: calc(var(--i) * -2ch - 2ch);
+}
+:is(#jp-body, #jm-body) :is(summary.jl, details > .jl:last-child) { --i: var(--d); }
+details[data-n] { position: relative; }
+details[data-n]::before, div.jl::before { /* số dòng của summary nằm ở details vì ::before của summary là nút ▼ */
+  content: attr(data-n); position: absolute; z-index: 1; left: 0; top: 0; width: calc(var(--w, 1) * 1ch);
+  text-align: right; text-indent: 0; color: var(--faint); pointer-events: none;
+}
+details[data-n][open]::after { /* thanh dọc từ dòng mở tới dòng đóng khối: nét 1px, vùng nhận chuột rộng hết ô thụt lề */
+  --o: 25%;
+  content: ""; position: absolute; top: 1lh; bottom: 1lh; left: calc(var(--w, 1) * 1ch + 24px + var(--d) * 2ch); width: 2ch;
+  background: linear-gradient(color-mix(in srgb, var(--g) var(--o), transparent) 0 0) 4px 0 / 1px 100% no-repeat; cursor: pointer;
+}
+:root[data-theme="light"] details[data-n][open]::after { --o: 40%; } /* nền trắng: 25% thì chìm mất */
+:root details:is(.act, .pin)[data-n][open]::after { --o: 90%; } /* act: dưới con trỏ, pin: đã bấm; xem initJsonGuide */
 :is(#jp-body, #jm-body) summary.jl { display: block; color: inherit; font-weight: inherit; }
 summary.jl::-webkit-details-marker { display: none; }
-summary.jl::before { content: "▼"; position: absolute; left: 2px; color: var(--dim); font-size: .75em; line-height: inherit; }
+summary.jl::before { content: "▼"; position: absolute; text-indent: 0; left: calc(var(--w, 1) * 1ch / .75 + 8px); color: var(--dim); font-size: .75em; line-height: inherit; }
 details:not([open]) > summary.jl::before { content: "▶"; }
 details:not([open]) > summary.jl::after { content: " … " attr(data-end); color: var(--dim); }
 summary.jl:hover { background: var(--bg3); }

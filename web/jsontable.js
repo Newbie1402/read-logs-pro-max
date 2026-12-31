@@ -20,12 +20,14 @@ function jsonTable(v, nested = false) {
 }
 
 // JSON gốc: mỗi dòng 1 khối (để đánh dấu dòng khớp khi tìm), mỗi object / mảng là 1 mục đóng/mở
+// data-n: số dòng, --d: cấp lồng, --g: màu thanh dọc theo cấp, --w: số chữ số của dòng cuối; CSS tự vẽ nên tìm / bôi đen copy không dính số dòng
 function jsonTree(v) {
-  return JSON.stringify(v, null, 2).split('\n').map((l) => {
+  return JSON.stringify(v, null, 2).split('\n').map((l, i, all) => {
     const html = colorJson(l), last = l.at(-1);
+    const d = l.search(/\S/) / 2;
     // chuỗi luôn kết thúc bằng " nên { [ ở cuối dòng chắc chắn là mở khối
-    if (last === '{' || last === '[') return `<details open><summary class="jl" data-end="${last === '{' ? '}' : ']'}">${html}</summary>`;
-    return `<div class="jl">${html}</div>` + (/^\s*[}\]]/.test(l) ? '</details>' : '');
+    if (last === '{' || last === '[') return `<details open data-n="${i + 1}" style="--d:${d};--g:var(--g${d % 6})${d ? '' : `;--w:${String(all.length).length}`}"><summary class="jl" data-end="${last === '{' ? '}' : ']'}">${html}</summary>`;
+    return `<div class="jl" data-n="${i + 1}">${html}</div>` + (/^\s*[}\]]/.test(l) ? '</details>' : '');
   }).join('');
 }
 

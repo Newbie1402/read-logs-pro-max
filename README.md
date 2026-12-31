@@ -44,7 +44,7 @@ Một file nhị phân duy nhất ~9 MB, không cần cài đặt gì thêm, RAM
 ### JSON trong log
 - **Rê chuột** vào đoạn `{...}` → xem nhanh ở panel bên phải.
 - **Bấm** vào đoạn → mở **popup** giữa màn hình.
-- 2 chế độ xem **Bảng** (mảng object phẳng thành dòng/cột như Preview của Postman, dữ liệu lồng nhau thành mục bấm để đóng/mở) hoặc **JSON** (format có màu, bấm dòng có ▼ để thu gọn từng object / mảng) — lựa chọn được ghi nhớ.
+- 2 chế độ xem **Bảng** (mảng object phẳng thành dòng/cột như Preview của Postman, dữ liệu lồng nhau thành mục bấm để đóng/mở) hoặc **JSON** (format có màu, có số dòng, thanh dọc mỗi cấp một màu nối đầu–cuối khối (trỏ vào thì sáng, bấm để giữ sáng), bấm dòng có ▼ để thu gọn từng object / mảng) — lựa chọn được ghi nhớ.
 - **Tìm trong JSON** ở cả khung bên phải lẫn popup: gõ tên trường, `Enter` / `Shift+Enter` để tới chỗ sau / trước.
 - **Tính nhanh**: bấm vào số trong JSON / Bảng / khung so sánh để đưa vào thanh tính, chọn `+ − × ÷` cho số kế tiếp, sửa tay được cả ngoặc. Phép tính được giữ khi mở JSON khác.
 - Ghim panel (đang tìm thì tự ghim), copy JSON gốc, hoặc **Copy file** để có sẵn file `.json` trong clipboard dán vào khung chat (chạy trên VPS thì tải file về).
