@@ -63,6 +63,7 @@
   <span id="conn" class="conn busy" role="status">Đang kết nối MinIO…</span>
   <div class="spacer"></div>
   <span id="stats" class="hidden"><span id="st-cpu"></span><span id="st-mem"></span></span>
+  <button id="btn-format" title="JSON Formatter: dán JSON bất kỳ vào để xem"aria-label="JSON Formatter">{ }<span> JSON</span></button>
   <button id="btn-import" title="Mở file .tar.gz đã tải sẵn trên máy">Mở file .tar.gz</button>
   <button id="btn-cache" title="Quản lý & dọn rác file log đã tải">Cache</button>
   <button id="btn-settings">Cài đặt</button>
@@ -247,8 +248,9 @@
 <div id="jmodal" class="overlay hidden">
   <div class="jmodal-card">
     <div class="jmh">
-      <span class="jp-title">JSON</span>
-      <span id="jm-size" class="muted small"></span>
+      <span class="jp-title" id="jm-title">JSON</span>
+      <span id="jm-size" class="muted small" role="status"></span>
+      <button id="jm-fix" class="small accent hidden">Sửa nhanh</button>
       <span class="spacer"></span>
       <div class="seg" id="jm-seg">
         <button data-v="table">Bảng</button>
@@ -259,7 +261,10 @@
       <button id="jm-close" class="close-x" aria-label="Đóng">✕</button>
     </div>
     <div class="find-box" data-find="jm"></div>
-    <div id="jm-body"></div>
+    <div class="jm-split">
+      <textarea id="jm-in" aria-label="JSON cần xem" placeholder="Dán JSON vào đây" spellcheck="false"></textarea>
+      <div id="jm-body"></div>
+    </div>
   </div>
 </div>
 
@@ -368,8 +373,10 @@
 <div id="toast" class="hidden" role="status"></div>
 
 <script src="jsondiff.js"></script>
+<script src="jsonfix.js"></script>
 <script src="jsontable.js"></script>
 <script src="calc.js"></script>
+<script src="filter.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

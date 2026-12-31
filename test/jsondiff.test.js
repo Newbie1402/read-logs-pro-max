@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { parseJsonExact, diffJson } = require('../web/jsondiff.js');
+const { parseJsonExact, parseJsonRaw, diffJson } = require('../web/jsondiff.js');
 
 const changes = (a, b) => diffJson(parseJsonExact(a), parseJsonExact(b)).filter((r) => r[2]);
 
@@ -24,4 +24,9 @@ test('khác kiểu và null', () => {
 
 test('ID dài hơn 2^53 không bị làm tròn thành giống nhau', () => {
   assert.equal(changes('{"id":9007199254740993}', '{"id":9007199254740992}').length, 1);
+});
+
+test('parseJsonRaw in lại đúng số gốc', { skip: !JSON.rawJSON }, () => {
+  const src = '{"id":12345678901234567890,"amount":1.10,"n":5,"s":"1.10"}';
+  assert.equal(JSON.stringify(parseJsonRaw(src)), src);
 });

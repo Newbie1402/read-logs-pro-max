@@ -754,8 +754,8 @@ function renderJsonInto(el, text) {
 
 function renderJsonBody(text, view) {
   let v;
-  try { v = JSON.parse(text); } catch (_) { return esc(text); }
-  if (view === 'table') return jsonTable(v);
+  try { v = parseJsonRaw(text); } catch (_) { return esc(text); }
+  if (view === 'table' && /^\s*[[{]/.test(text)) return jsonTable(v);
   return jsonTree(v);
 }
 
@@ -778,9 +778,47 @@ function showJson(text, el) {
 
 // click vào đoạn JSON → popup modal
 function openJsonModal(text) {
-  S.modalJson = text;
+  $('jmodal').classList.remove('hidden', 'fmt');
+  $('jm-title').textContent = 'JSON';
+  showModalJson(text);
+}
+
+// JSON Formatter: cùng popup đó, thêm ô dán bên trái
+function openFormatter() {
   $('jmodal').classList.remove('hidden');
-  $('jm-size').textContent = fmtBytes(text.length) + ' · ' + text.length + ' ký tự';
+  $('jmodal').classList.add('fmt');
+  $('jm-title').textContent = 'JSON Formatter';
+  renderFormatter();
+  $('jm-in').focus();
+  $('jm-in').select(); // dán đè luôn lên JSON lần trước
+}
+
+function renderFormatter() {
+  const text = $('jm-in').value.trim();
+  if (!text) { showModalJson('', 'Dán JSON vào ô bên cạnh để xem'); return; }
+  try { showModalJson(JSON.stringify(parseJsonRaw(text), null, 2)); }
+  catch (err) {
+    showModalJson('', 'JSON không hợp lệ: ' + err.message);
+    S.jsonFix = fixJson(text);
+    $('jm-fix').classList.toggle('hidden', !S.jsonFix);
+    if (S.jsonFix) $('jm-fix').title = 'Sẽ ' + S.jsonFix.notes.join(', ');
+  }
+}
+
+function applyJsonFix() {
+  const { text, notes } = S.jsonFix, box = $('jm-in');
+  box.focus();
+  box.select();
+  // execCommand để Ctrl/Cmd+Z trả lại được bản gốc; nó tự phát sự kiện input
+  if (!document.execCommand('insertText', false, text)) { box.value = text; renderFormatter(); }
+  toast('Đã ' + notes.join(', '));
+}
+
+function showModalJson(text, msg) {
+  S.modalJson = text;
+  $('jm-fix').classList.add('hidden');
+  $('jm-copy').disabled = $('jm-file').disabled = !text;
+  $('jm-size').textContent = msg || fmtBytes(text.length) + ' · ' + text.length + ' ký tự';
   setSegState($('jm-seg'), currentJsonView(text));
   renderJsonInto($('jm-body'), text);
 }
@@ -1446,17 +1484,10 @@ function addAdvancedRow(value = '', join = 'AND') {
 }
 
 function applyAdvancedSearch() {
-  const rows = [...document.querySelectorAll('.advanced-row')];
-  const parts = rows.map((row, i) => {
-    const value = row.querySelector('.advanced-value').value.trim();
-    if (!value) return '';
-    const quoted = JSON.stringify(value);
-    if (i === 0) return quoted;
-    const join = row.querySelector('.advanced-join').value;
-    return join === 'NOT' ? `-${quoted}` : `${join} ${quoted}`; // IS NOT = loại trừ
-  }).filter(Boolean);
-  if (!parts.length) return;
-  $('search').value = parts.join(' ');
+  const q = joinConditions([...document.querySelectorAll('.advanced-row')].map((row) =>
+    [row.querySelector('.advanced-value').value.trim(), row.querySelector('.advanced-join').value]));
+  if (!q) return;
+  $('search').value = q;
   doSearch();
 }
 
@@ -2066,6 +2097,9 @@ function wire() {
   $('cmp-b').addEventListener('input', renderCompare);
 
   // popup JSON
+  $('btn-format').addEventListener('click', openFormatter);
+  $('jm-in').addEventListener('input', renderFormatter);
+  $('jm-fix').addEventListener('click', applyJsonFix);
   $('jm-close').addEventListener('click', closeJsonModal);
   $('jm-copy').addEventListener('click', () => copyJson(S.modalJson, $('jm-copy')));
   $('jm-file').addEventListener('click', () => copyJsonFile(S.modalJson, $('jm-file')));

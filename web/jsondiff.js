@@ -7,6 +7,12 @@ function parseJsonExact(text) {
     (typeof v === 'number' && Math.abs(v) > Number.MAX_SAFE_INTEGER && ctx ? ctx.source : v));
 }
 
+// giữ đúng cách viết số trong bản gốc (ID dài, 1.10) khi in lại; số bị đổi thành object đặc biệt nên chỉ dùng để in
+function parseJsonRaw(text) {
+  return JSON.parse(text, (k, v, ctx) =>
+    (typeof v === 'number' && ctx && JSON.rawJSON && String(v) !== ctx.source ? JSON.rawJSON(ctx.source) : v));
+}
+
 // shortcut: mảng so theo vị trí, chèn 1 phần tử ở đầu làm lệch các phần tử sau; đổi sang LCS khi cần
 function diffJson(a, b) {
   const rows = [];
@@ -32,4 +38,4 @@ function diffJson(a, b) {
   return rows;
 }
 
-if (typeof module !== 'undefined') module.exports = { parseJsonExact, diffJson };
+if (typeof module !== 'undefined') module.exports = { parseJsonExact, parseJsonRaw, diffJson };

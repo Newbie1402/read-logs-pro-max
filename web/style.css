@@ -317,7 +317,7 @@ header > button { flex: none; }
 .advanced-head span { color: var(--faint); font: 11px var(--mono); }
 .advanced-row { display: flex; align-items: center; gap: 7px; margin-top: 8px; max-width: 760px; }
 .advanced-row input { flex: 1; min-width: 180px; font: 12px var(--mono); }
-.advanced-row select { width: 76px; font: 12px var(--mono); }
+.advanced-row select { width: 92px; font: 12px var(--mono); }
 .advanced-row:first-child select { display: none; }
 .advanced-row .remove-condition { color: var(--err); padding-inline: 8px; }
 .advanced-actions { display: flex; gap: 7px; margin-top: 9px; }
@@ -624,8 +624,11 @@ details:has(> table) { padding-left: 4px; }
   border-bottom: 1px solid var(--border);
 }
 #jmodal .jmodal-card { width: 1400px; max-width: 96vw; height: 94vh; max-height: 94vh; }
+.jm-split { flex: 1; min-height: 0; display: flex; }
+#jm-in { display: none; flex: 0 0 34%; margin: 10px 0 10px 12px; }
+.fmt #jm-in { display: block; }
 #jm-body {
-  flex: 1; overflow: auto; padding: 12px;
+  flex: 1; min-width: 0; overflow: auto; padding: 12px;
   font-family: var(--mono); font-size: var(--log-fs);
   white-space: pre-wrap; overflow-wrap: break-word;
 }
@@ -633,7 +636,7 @@ details:has(> table) { padding-left: 4px; }
 /* so sánh JSON */
 .cmp-card { width: 1200px; max-width: 96vw; height: 92vh; max-height: 92vh; }
 .cmp-in { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 10px 12px; height: 28%; }
-.cmp-in textarea {
+:is(.cmp-in textarea, #jm-in) {
   resize: none; background: var(--bg0); color: var(--fg);
   border: 1px solid var(--border); border-radius: 8px; padding: 8px;
   font: 12px/1.5 var(--mono);
@@ -704,16 +707,17 @@ button.done, button.done:hover { color: var(--live); border-color: var(--live); 
   #stats i { display: none; }
 }
 
+@media (max-width: 1180px) {
+  #stats { display: none; } /* không đủ chỗ, tránh đẩy mất nút Thoát */
+}
+
 @media (max-width: 1040px) {
+  #btn-format span { display: none; }
   .toolbar { flex-wrap: wrap; }
   #svc { flex-basis: 150px; }
   .tabs button { padding: 0 8px; }
   #search { order: -1; flex: 1 1 100%; width: 100%; max-width: none; }
   #json-panel { width: min(420px, 48vw); }
-}
-
-@media (max-width: 980px) {
-  #stats { display: none; } /* không đủ chỗ, tránh đẩy mất nút Thoát */
 }
 
 @media (max-width: 820px) {
@@ -726,6 +730,8 @@ button.done, button.done:hover { color: var(--live); border-color: var(--live); 
   header > button { padding-inline: 8px; }
   .toolbar { padding-inline: 10px; }
   #json-panel { display: none !important; }
+  .jm-split { flex-direction: column; }
+  #jm-in { margin: 10px 12px 0; }
   .jump-status { display: none; }
 }
 
