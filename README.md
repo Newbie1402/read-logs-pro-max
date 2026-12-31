@@ -59,6 +59,24 @@ Một file nhị phân duy nhất ~9 MB, không cần cài đặt gì thêm, RAM
 
 ---
 
+## Gửi app cho người khác (chỉ cần gửi source)
+
+**Người gửi**: commit xong thì đóng gói bằng lệnh dưới. Đừng nén tay cả thư mục, vì sẽ kèm theo `.env` (mật khẩu) và log trong `dist/`.
+
+```sh
+git archive --format=zip --prefix=LogViewer/ -o ~/Desktop/LogViewer-source.zip HEAD
+```
+
+**Người nhận**: giải nén rồi chạy file cài. File này tự nhận diện máy, build, cài và tạo icon **Log Viewer**; máy chưa có Go thì tự tải bản dùng tạm (70–80 MB, cần mạng). Chạy lại file cài của source mới để cập nhật, cấu hình được giữ nguyên.
+
+- **Windows**: bấm đúp `Cai dat Windows.cmd`. Nếu hiện "Windows protected your PC" thì bấm **More info → Run anyway**.
+- **macOS**: mở Terminal, gõ `sh ` (có dấu cách), kéo file `Cai dat Mac-Linux.command` vào cửa sổ rồi Enter. Bấm đúp cũng được nhưng macOS thường chặn file tải từ mạng.
+- **Linux**: `sh "Cai dat Mac-Linux.command"`
+
+Cài xong có thể xóa thư mục source. Muốn người nhận khỏi nhập cấu hình thì gửi riêng file `.env` để họ đặt cạnh file cài trước khi chạy.
+
+---
+
 ## Chạy app
 
 ### 1. Cấu hình
@@ -354,7 +372,7 @@ web/                     giao diện vanilla JS (không framework), virtualized 
 ```
 
 Nguyên tắc hoạt động chính:
-- **Tải**: stream từng archive → giải nén member `.log` / gunzip `.gz` lồng → ghi vào cache `extracted/<ngày>/<giờ>-...` → ghi manifest `.done.json` (dùng để bỏ qua lần sau).
+- **Tải**: stream song song 8 archive (lỗi mạng tự thử lại, tối đa 3 lần) → giải nén member `.log` / gunzip `.gz` lồng → ghi vào cache `extracted/<ngày>/<giờ>-...` → ghi manifest `.done.json` (dùng để bỏ qua lần sau).
 - **Index**: mỗi file log quét 1 lần, lưu mốc 64KB (số dòng + offset) → RAM chỉ vài trăm KB/file lớn, đọc dòng bất kỳ bằng seek.
 - **Viewer**: chia block 100 dòng, chỉ render block đang nhìn; chiều cao đo thật rồi cache lại.
 

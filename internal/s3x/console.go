@@ -3,6 +3,7 @@ package s3x
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -100,6 +101,17 @@ type ConsoleClient struct {
 	bucket string
 }
 
+// newConsoleTransport: transport riêng để kết nối lại sau khi máy ngủ không dùng nhầm kết nối TCP đã chết.
+// Chỉ dùng HTTP/1.1: HTTP/2 dồn mọi lượt tải song song vào chung 1 kết nối TCP.
+func newConsoleTransport() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.ForceAttemptHTTP2 = false
+	tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	tr.TLSClientConfig = &tls.Config{} // bản clone có thể đã chào "h2" với server
+	tr.MaxIdleConnsPerHost = 16        // mặc định 2: tải song song sẽ phải bắt tay TLS lại liên tục
+	return tr
+}
+
 func NewConsoleClient(consoleBase, user, pass, bucket string) (*ConsoleClient, error) {
 	base, err := NormalizeConsoleBase(consoleBase)
 	if err != nil {
@@ -109,8 +121,7 @@ func NewConsoleClient(consoleBase, user, pass, bucket string) (*ConsoleClient, e
 	if err != nil {
 		return nil, err
 	}
-	// transport riêng: kết nối lại sau khi máy ngủ không dùng nhầm kết nối TCP đã chết
-	hc := &http.Client{Jar: jar, Transport: http.DefaultTransport.(*http.Transport).Clone()}
+	hc := &http.Client{Jar: jar, Transport: newConsoleTransport()}
 	c := &ConsoleClient{base: base, user: user, pass: pass, bucket: bucket, hc: hc}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

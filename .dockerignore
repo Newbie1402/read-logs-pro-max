@@ -3,6 +3,7 @@
 .env
 .env.*
 dist
+.go-toolchain
 log-cache
 runtime
 *.log

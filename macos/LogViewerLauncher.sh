@@ -1,7 +1,8 @@
 #!/bin/sh
 set -eu
 
-BUNDLE_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+# pwd -P: icon ở Desktop là symlink, cấu hình phải nằm cạnh app thật
+BUNDLE_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd -P)"
 APP_ROOT="$(CDPATH= cd -- "$BUNDLE_ROOT/.." && pwd)"
 
 # Dock launches do not provide a useful working directory. Keep the existing

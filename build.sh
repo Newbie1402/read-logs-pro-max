@@ -4,16 +4,16 @@
 set -e
 cd "$(dirname "$0")"
 
-export PATH="/opt/homebrew/bin:$PATH:/usr/local/go/bin:$PATH"
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/go/bin"
 export PATH="$PATH:$(go env GOPATH)/bin"
 mkdir -p dist
 
-make_mac_app() {
+make_mac_app() { # $1: kiến trúc chip (arm64|amd64)
 	app="dist/LogViewer.app"
 	echo "==> Tạo macOS app bundle để ghim vào Dock..."
 	rm -rf "$app"
 	mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-	cp dist/LogViewer-macOS-arm64 "$app/Contents/MacOS/LogViewer.bin"
+	cp "dist/LogViewer-macOS-$1" "$app/Contents/MacOS/LogViewer.bin"
 	cp macos/LogViewerLauncher.sh "$app/Contents/MacOS/LogViewer"
 	cp macos/Info.plist "$app/Contents/Info.plist"
 	if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
@@ -75,6 +75,7 @@ PY
 build_windows() {
 	if command -v rsrc >/dev/null 2>&1 && [ -f dist/LogViewer.ico ]; then
 		rsrc -manifest windows/LogViewer.manifest -ico dist/LogViewer.ico -o LogViewer_windows_amd64.syso
+		cp LogViewer_windows_amd64.syso windows/ # commit file này: "Cai dat Windows.cmd" dùng để exe có icon
 	elif command -v windres >/dev/null 2>&1 && [ -f dist/LogViewer.ico ]; then
 		windres -O coff windows/LogViewer.rc -o LogViewer_windows_amd64.syso
 	else
@@ -88,7 +89,7 @@ build_windows() {
 	rm -rf "$bundle" "$bundle.zip"
 	mkdir -p "$bundle"
 	cp dist/LogViewer-Windows-amd64.exe "$bundle/LogViewer.exe"
-	awk '{ printf "%s\r\n", $0 }' "windows/Cai dat.cmd" > "$bundle/Cai dat.cmd" # cmd.exe cần xuống dòng CRLF
+	cp "windows/Cai dat.cmd" "$bundle/Cai dat.cmd"
 	(cd dist && zip -qr LogViewer-Windows.zip LogViewer-Windows)
 	rm -rf "$bundle"
 }
@@ -108,9 +109,10 @@ case "${1:-all}" in
 	all)
 		;;
 	mac-app|--mac-app|--dock)
-		echo "==> Build macOS (Apple Silicon)..."
-		GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/LogViewer-macOS-arm64 .
-		make_mac_app
+		arch="$(go env GOARCH)" # đúng chip của máy đang build
+		echo "==> Build macOS ($arch)..."
+		go build -trimpath -ldflags="-s -w" -o "dist/LogViewer-macOS-$arch" .
+		make_mac_app "$arch"
 		exit 0
 		;;
 	*)
@@ -137,7 +139,7 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dis
 	make_linux_bundle amd64
 	make_linux_bundle arm64
 
-make_mac_app
+make_mac_app arm64
 
 # chỉ copy template .env nếu dist/.env chưa tồn tại (không ghi đè cấu hình thật)
 [ -f dist/.env ] || cp .env.example dist/.env
