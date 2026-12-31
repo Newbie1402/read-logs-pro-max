@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,24 +57,20 @@ type Config struct {
 	mu      sync.Mutex
 }
 
-// FindEnvFile trả về đường dẫn .env sẽ dùng/ghi: ưu tiên thư mục hiện tại, sau đó thư mục chứa file chạy.
+// FindEnvFile trả về đường dẫn .env sẽ dùng/ghi: ưu tiên thư mục hiện tại, sau đó thư mục chứa file chạy,
+// cuối cùng là thư mục dữ liệu.
 func FindEnvFile() string {
-	if wd, err := os.Getwd(); err == nil {
-		p := filepath.Join(wd, ".env")
-		if fileExists(p) {
+	wd, _ := os.Getwd()
+	exe, _ := os.Executable()
+	for _, dir := range []string{wd, filepath.Dir(exe), baseDir()} {
+		if p := filepath.Join(dir, ".env"); fileExists(p) {
 			return p
 		}
 	}
-	if exe, err := os.Executable(); err == nil {
-		p := filepath.Join(filepath.Dir(exe), ".env")
-		if fileExists(p) {
-			return p
-		}
+	if runtime.GOOS == "windows" { // mở từ shortcut thì thư mục hiện tại có thể là System32
+		return filepath.Join(baseDir(), ".env")
 	}
-	if wd, err := os.Getwd(); err == nil {
-		return filepath.Join(wd, ".env")
-	}
-	return ".env"
+	return filepath.Join(wd, ".env")
 }
 
 // Load đọc .env (không ghi đè biến môi trường hệ thống đã có sẵn) và trả về cấu hình.
@@ -122,13 +119,10 @@ func (c *Config) EnvPath() string { return c.envPath }
 func (c *Config) Save(fields map[string]string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	path := c.envPath
-	if !fileExists(path) {
-		if wd, err := os.Getwd(); err == nil {
-			path = filepath.Join(wd, ".env")
-			c.envPath = path
-		}
+	if c.envPath == "" {
+		c.envPath = FindEnvFile()
 	}
+	path := c.envPath
 	existing := map[string]string{}
 	var order []string
 	if f, err := os.Open(path); err == nil {
@@ -294,9 +288,27 @@ func fileExists(p string) bool {
 
 // baseDir: nơi đặt log-cache mặc định (thư mục chứa file chạy, fallback cwd).
 func baseDir() string {
-	if exe, err := os.Executable(); err == nil {
-		return filepath.Dir(exe)
+	exe, err := os.Executable()
+	if err != nil {
+		wd, _ := os.Getwd()
+		return wd
 	}
-	wd, _ := os.Getwd()
-	return wd
+	dir := filepath.Dir(exe)
+	if runtime.GOOS == "windows" {
+		if local, err := os.UserCacheDir(); err == nil {
+			return writableOr(dir, filepath.Join(local, "LogViewer"))
+		}
+	}
+	return dir
+}
+
+// writableOr trả về dir nếu ghi được, không thì fallback (ví dụ .exe nằm trong Program Files mà không chạy bằng admin).
+func writableOr(dir, fallback string) string {
+	f, err := os.CreateTemp(dir, ".lv-*")
+	if err != nil {
+		return fallback
+	}
+	f.Close()
+	os.Remove(f.Name())
+	return dir
 }

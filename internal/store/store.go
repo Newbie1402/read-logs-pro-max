@@ -64,6 +64,13 @@ func (s *Store) archivesDir() string  { return filepath.Join(s.Root, "archives")
 func (s *Store) tmpDir() string       { return filepath.Join(s.Root, "tmp") }
 func (s *Store) importedDir() string  { return filepath.Join(s.Root, "imported") }
 
+// CacheKey gắn tên bucket vào tên file: 2 service có thể đặt tên archive giống hệt nhau.
+// UI đọc lại tên bucket của phiên từ đây (phần trước dấu @).
+func CacheKey(bucket, key string) string {
+	i := strings.LastIndexByte(key, '/') + 1
+	return key[:i] + bucket + "@" + key[i:]
+}
+
 // HasManifest: archive đã được giải nén thành công trong cache chưa.
 func (s *Store) HasManifest(key string, size int64) bool {
 	dir, _, _ := s.ExtractDirForKey(key)
@@ -114,7 +121,7 @@ func sanitize(name string) string {
 			b.WriteByte('_')
 		}
 	}
-	if b.Len() > 80 {
+	if b.Len() > 200 { // đủ chỗ cho tên bucket (tối đa 63) + tên file
 		b.Reset()
 		b.WriteString(name[len(name)-60:])
 	}

@@ -8,13 +8,21 @@ import (
 	"log"
 	"net/http"
 	"runtime/debug"
+	"sync"
 	"time"
 
 	"readlogs/internal/s3x"
 	"readlogs/internal/store"
 )
 
-// Job: tiến trình tải + giải nén 1 loạt archive.
+const (
+	loadWorkers  = 8 // số archive tải song song
+	loadAttempts = 3 // số lần thử mỗi archive khi lỗi mạng
+)
+
+var retryDelay = time.Second // nhân theo số lần đã thử; test rút ngắn
+
+// Job: tiến trình tải + giải nén 1 loạt archive. Đọc/ghi các trường đều phải giữ App.mu.
 type Job struct {
 	ID         string   `json:"id"`
 	Status     string   `json:"status"` // running|done|error|canceled
@@ -70,19 +78,21 @@ func (a *App) handleLoad(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleJob(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	j := a.jobs[r.PathValue("id")]
-	a.mu.Unlock()
 	if j == nil {
+		a.mu.Unlock()
 		fail(w, 404, fmt.Errorf("job không tồn tại"))
 		return
 	}
-	writeJSON(w, 200, j)
+	snap := *j
+	a.mu.Unlock()
+	writeJSON(w, 200, snap)
 }
 
 func (a *App) handleJobCancel(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	j := a.jobs[r.PathValue("id")]
-	a.mu.Unlock()
 	if j == nil {
+		a.mu.Unlock()
 		fail(w, 404, fmt.Errorf("job không tồn tại"))
 		return
 	}
@@ -90,26 +100,87 @@ func (a *App) handleJobCancel(w http.ResponseWriter, r *http.Request) {
 		j.Status = "canceled"
 		j.cancel()
 	}
-	writeJSON(w, 200, j)
+	snap := *j
+	a.mu.Unlock()
+	writeJSON(w, 200, snap)
 }
 
+// countingReader báo số byte vừa đọc và nhớ lỗi của nguồn (để phân biệt lỗi mạng với archive hỏng).
 type countingReader struct {
-	r io.Reader
-	n int64
+	r   io.Reader
+	n   int64
+	err error
+	add func(int64)
 }
 
 func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	c.n += int64(n)
+	c.add(int64(n))
+	if err != nil && err != io.EOF {
+		c.err = err
+	}
 	return n, err
 }
 
-func (a *App) runJob(ctx context.Context, job *Job, c s3x.StorageClient, files []ScanFile) {
+// loadArchive tải + giải nén 1 archive (bỏ qua nếu đã có trong cache), thử lại khi lỗi mạng.
+func (a *App) loadArchive(ctx context.Context, c s3x.StorageClient, st *store.Store, keep bool, f ScanFile, add func(int64)) (sd store.SessionDir, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			log.Printf("[job] panic: %v\n%s", rec, debug.Stack())
-			job.Status = "error"
-			job.Errors = append(job.Errors, fmt.Sprintf("lỗi hệ thống: %v", rec))
+			err = fmt.Errorf("lỗi hệ thống: %v", rec)
+		}
+	}()
+	ck := store.CacheKey(c.Bucket(), f.Key)
+	if st.HasManifest(ck, f.Size) {
+		add(f.Size)
+		dir, _, _ := st.ExtractDirForKey(ck)
+		m, _ := store.ReadManifest(dir) // archive không có file log → manifest rỗng, không góp dòng nào
+		return store.SessionDir{Manifest: m, Dir: dir, Date: f.Date}, nil
+	}
+	for try := 1; ; try++ {
+		var netErr error
+		rc, _, err := c.GetObject(ctx, f.Key)
+		if err != nil {
+			netErr = err
+		} else {
+			counting := &countingReader{r: rc, add: add}
+			// size dùng nhất quán cho manifest là size từ listing (console mode không trả size khi stream)
+			res, xerr := st.ExtractArchive(ctx, ck, f.Size, counting, keep)
+			rc.Close()
+			if xerr == nil {
+				return store.SessionDir{Manifest: store.Manifest{Key: ck, Files: res.Files}, Dir: res.Dir, Date: f.Date}, nil
+			}
+			err, netErr = xerr, counting.err
+			if netErr != nil && try < loadAttempts {
+				add(-counting.n) // lần sau tải lại từ đầu
+			}
+		}
+		if netErr == nil || try == loadAttempts || ctx.Err() != nil {
+			return sd, err
+		}
+		select {
+		case <-ctx.Done():
+			return sd, ctx.Err()
+		case <-time.After(time.Duration(try) * retryDelay):
+		}
+	}
+}
+
+func (a *App) runJob(ctx context.Context, job *Job, c s3x.StorageClient, files []ScanFile) {
+	defer job.cancel()
+	update := func(fn func()) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		fn()
+	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("[job] panic: %v\n%s", rec, debug.Stack())
+			update(func() {
+				job.Status = "error"
+				job.Errors = append(job.Errors, fmt.Sprintf("lỗi hệ thống: %v", rec))
+			})
 		}
 	}()
 	a.mu.Lock()
@@ -117,64 +188,73 @@ func (a *App) runJob(ctx context.Context, job *Job, c s3x.StorageClient, files [
 	keep := a.cfg.KeepArchives
 	a.mu.Unlock()
 
-	var dirs []store.SessionDir
-	for _, f := range files {
-		if ctx.Err() != nil {
-			job.Status = "canceled"
-			return
+	// 2 archive trùng thư mục đích thì phải lần lượt, không ghi đè nhau giữa chừng
+	dirLocks := map[string]*sync.Mutex{}
+	lockFor := func(f ScanFile) *sync.Mutex {
+		dir, _, _ := st.ExtractDirForKey(store.CacheKey(c.Bucket(), f.Key))
+		if dirLocks[dir] == nil {
+			dirLocks[dir] = &sync.Mutex{}
 		}
-		if job.Status == "canceled" {
-			return
-		}
-		job.Current = f.Key
-		if st.HasManifest(f.Key, f.Size) {
-			dir, _, _ := st.ExtractDirForKey(f.Key)
-			if m, ok := store.ReadManifest(dir); ok {
-				dirs = append(dirs, store.SessionDir{Manifest: m, Dir: dir, Date: f.Date})
-			}
-			job.Done++
-			job.BytesDone += f.Size
-			continue
-		}
-		rc, _, err := c.GetObject(ctx, f.Key)
-		if err != nil {
-			job.Errors = append(job.Errors, fmt.Sprintf("%s: %v", f.Key, err))
-			job.Done++
-			continue
-		}
-		counting := &countingReader{r: rc}
-		// size dùng nhất quán cho manifest là size từ listing (console mode không trả size khi stream)
-		res, err := st.ExtractArchive(ctx, f.Key, f.Size, counting, keep)
-		rc.Close()
-		if err != nil {
-			job.Errors = append(job.Errors, fmt.Sprintf("%s: %v", f.Key, err))
-		} else {
-			dirs = append(dirs, store.SessionDir{Manifest: resultManifest(res), Dir: res.Dir, Date: f.Date})
-		}
-		job.BytesDone += counting.n
-		job.Done++
+		return dirLocks[dir]
 	}
-	if job.Status == "canceled" || ctx.Err() != nil {
-		job.Status = "canceled"
+	addBytes := func(n int64) { update(func() { job.BytesDone += n }) }
+
+	loaded := make([]store.SessionDir, len(files)) // theo vị trí: giữ đúng thứ tự thời gian
+	slots := make(chan struct{}, loadWorkers)
+	var wg sync.WaitGroup
+	for i, f := range files {
+		slots <- struct{}{}
+		if ctx.Err() != nil {
+			break
+		}
+		lock := lockFor(f)
+		wg.Add(1)
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			lock.Lock()
+			defer lock.Unlock()
+			update(func() { job.Current = f.Key })
+			sd, err := a.loadArchive(ctx, c, st, keep, f, addBytes)
+			loaded[i] = sd
+			update(func() {
+				job.Done++
+				if err != nil && ctx.Err() == nil {
+					job.Errors = append(job.Errors, fmt.Sprintf("%s: %v", f.Key, err))
+				}
+			})
+		}()
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		update(func() { job.Status = "canceled" })
 		return
+	}
+	var dirs []store.SessionDir
+	for _, d := range loaded {
+		if d.Dir != "" {
+			dirs = append(dirs, d)
+		}
 	}
 	if len(dirs) == 0 {
-		job.Status = "error"
-		if len(job.Errors) == 0 {
-			job.Errors = append(job.Errors, "không tải được file nào")
-		}
+		update(func() {
+			job.Status = "error"
+			if len(job.Errors) == 0 {
+				job.Errors = append(job.Errors, "không tải được file nào")
+			}
+		})
 		return
 	}
-	job.Phase = "index"
-	job.Current = ""
+	update(func() { job.Phase, job.Current = "index", "" })
 	sid, err := a.sessionFromDirs(dirs)
-	if err != nil {
-		job.Status = "error"
-		job.Errors = append(job.Errors, err.Error())
-		return
-	}
-	job.SessionID = sid
-	job.Status = "done"
+	update(func() {
+		if err != nil {
+			job.Status = "error"
+			job.Errors = append(job.Errors, err.Error())
+			return
+		}
+		job.SessionID = sid
+		job.Status = "done"
+	})
 }
 
 // helper dùng chung cho import: chuyển ExtractResult → Manifest JSON-ready.

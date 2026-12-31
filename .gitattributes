@@ -1,0 +1,4 @@
+# cmd.exe cần xuống dòng CRLF, kể cả khi source được đóng gói bằng git archive
+*.cmd text eol=crlf
+*.command text eol=lf
+*.sh text eol=lf

@@ -38,8 +38,41 @@ jobs:
       - name: Test
         run: go test -race ./...
 
+      - name: Test UI
+        run: node --test test/*.test.js
+
       - name: Vet
         run: go vet ./...
+
+  # file cài gửi cho người dùng, chạy như trên máy chưa có Go
+  installer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          set "PATH=%SystemRoot%\System32;%SystemRoot%\System32\WindowsPowerShell\v1.0"
+          call "Cai dat Windows.cmd" || exit /b 1
+          taskkill /im LogViewer.exe /f || exit /b 1
+          if not exist "%LOCALAPPDATA%\Programs\LogViewer\LogViewer.exe" exit /b 1
+
+      - name: Install (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir nogo && printf '#!/bin/sh\nexit 127\n' > nogo/go && chmod +x nogo/go
+          PATH="$PWD/nogo:$PATH" sh "Cai dat Mac-Linux.command"
+          test -x .go-toolchain/*/go/bin/go
+          test -x "$HOME/.local/share/LogViewer/LogViewer"
+          cat "$HOME/.local/share/applications/LogViewer.desktop"
 
   container:
     runs-on: ubuntu-latest

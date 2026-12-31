@@ -328,3 +328,58 @@ func TestGrowIndexAndSearchFromMatchFullScan(t *testing.T) {
 		}
 	}
 }
+
+// Lọc trả chỉ số, nội dung lấy bằng ReadIDs: phải đúng từng dòng, kể cả qua ranh giới file và chỉ số thưa.
+func TestSearchIDsThenReadIDs(t *testing.T) {
+	mk := func(from, n int) *FileIndex {
+		var b strings.Builder
+		for i := from; i < from+n; i++ {
+			lv := "INFO"
+			if i%7 == 0 || i%1301 == 0 {
+				lv = "ERROR"
+			}
+			fmt.Fprintf(&b, "2026-12-11T08:10:%02d.%03dZ  %s 1 --- [app] [t] c.e.X : msg %d %s\n\tat stack\n", i%60, i%1000, lv, i, strings.Repeat("x", 200))
+		}
+		ix, err := BuildIndex(writeTestFile(t, b.String()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ix
+	}
+	s := NewSession("t", []*FileIndex{mk(0, 1500), mk(1500, 2500)}, make([]FileMeta, 2))
+	ids, total, truncated, err := s.SearchFrom(0, "", "ERROR", 100000, context.Background())
+	if err != nil || truncated || int(total) != len(ids) || len(ids) < 500 {
+		t.Fatalf("ids=%d total=%d truncated=%v err=%v", len(ids), total, truncated, err)
+	}
+	for _, list := range [][]int64{ids, {0, 1301, 1499, 1500, 3999}} {
+		got := s.ReadIDs(list)
+		if len(got) != len(list) {
+			t.Fatalf("got %d entries, want %d", len(got), len(list))
+		}
+		for i, e := range got {
+			if e.Idx != list[i] || !strings.Contains(e.Raw, fmt.Sprintf("msg %d ", list[i])) {
+				t.Fatalf("id %d: idx=%d raw=%.80q", list[i], e.Idx, e.Raw)
+			}
+		}
+	}
+	if got := s.ReadIDs([]int64{5, 3, 99999, -1}); len(got) != 2 {
+		t.Fatalf("chỉ số lạ: got %d entries, want 2", len(got))
+	}
+}
+
+// File live ghi thêm sau khi dựng index: tìm kiếm không được trả dòng mà session chưa đọc được.
+func TestSearchStaysWithinIndex(t *testing.T) {
+	line := "2026-12-11T08:10:00.000Z ERROR 1 --- [app] [t] c.e.X : boom\n"
+	p := writeTestFile(t, line+line)
+	ix, err := BuildIndex(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(strings.Repeat(line, 5)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ids, total, _, err := orIndexSession(ix).SearchFrom(0, "", "ERROR", 100, context.Background())
+	if err != nil || fmt.Sprint(ids) != "[0 1]" || total != 2 {
+		t.Fatalf("ids=%v total=%d err=%v", ids, total, err)
+	}
+}

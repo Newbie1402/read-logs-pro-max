@@ -1,1 +1,2 @@
 IDI_LOGVIEWER ICON "dist/LogViewer.ico"
+1 24 "windows/LogViewer.manifest"

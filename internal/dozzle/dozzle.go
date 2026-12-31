@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -26,6 +27,17 @@ type Container struct {
 	Name  string `json:"name"`
 	Host  string `json:"host"`
 	State string `json:"state"`
+	Image string `json:"image"`
+
+	CPULimit    float64 `json:"cpuLimit"`    // số core, 0 = không giới hạn
+	MemoryLimit float64 `json:"memoryLimit"` // byte, 0 = không giới hạn
+}
+
+// Stat: mức dùng tài nguyên của 1 container tại một thời điểm.
+type Stat struct {
+	ID          string  `json:"id"`
+	CPU         float64 `json:"cpu"`         // 100 = 1 core
+	MemoryUsage float64 `json:"memoryUsage"` // byte
 }
 
 // Line: một bản ghi log Dozzle đã chuyển về văn bản thuần.
@@ -142,10 +154,34 @@ func (c *Client) Containers(ctx context.Context) ([]Container, error) {
 	return out, nil
 }
 
+// Stats gọi fn cho từng số đo của mọi container tới khi ctx hủy hoặc mất kết nối.
+func (c *Client) Stats(ctx context.Context, fn func(Stat)) error {
+	resp, err := c.get(ctx, "/api/events/stream")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return readSSE(resp.Body, func(ev, data string) bool {
+		var s Stat
+		if ev == "container-stat" && json.Unmarshal([]byte(data), &s) == nil {
+			fn(s)
+		}
+		return true
+	})
+}
+
 type logEvent struct {
 	M  json.RawMessage `json:"m"`
 	RM string          `json:"rm"`
 	TS int64           `json:"ts"`
+}
+
+// Dozzle tự bọc URL trong m bằng thẻ <a>, để nguyên sẽ làm hỏng JSON có chứa URL.
+var autoLink = regexp.MustCompile(`<a href="[^"]*" target="_blank" rel="noopener noreferrer external">(.*?)</a>`)
+
+// plain trả m về đúng chữ gốc; phải bỏ thẻ trước khi unescape để không đụng thẻ <a> có sẵn trong log.
+func plain(m string) string {
+	return html.UnescapeString(autoLink.ReplaceAllString(m, "$1"))
 }
 
 // text: m là chuỗi, mảng fragment {m} (nhóm nhiều dòng) hoặc object JSON.
@@ -155,7 +191,7 @@ func (e logEvent) text() string {
 	}
 	var s string
 	if json.Unmarshal(e.M, &s) == nil {
-		return html.UnescapeString(s)
+		return plain(s)
 	}
 	var frags []struct {
 		M string `json:"m"`
@@ -163,7 +199,7 @@ func (e logEvent) text() string {
 	if json.Unmarshal(e.M, &frags) == nil {
 		parts := make([]string, len(frags))
 		for i, f := range frags {
-			parts[i] = html.UnescapeString(f.M)
+			parts[i] = plain(f.M)
 		}
 		return strings.Join(parts, "\n")
 	}

@@ -48,12 +48,20 @@ type App struct {
 	authPass     string // APP_PASSWORD — rỗng = không khóa
 	mu           sync.Mutex
 	client       s3x.StorageClient
-	mode         string // "s3" | "console"
+	mode         string     // "s3" | "console"
+	connMu       sync.Mutex // mỗi lúc chỉ 1 lần connect()
+	connecting   bool
+	connErr      error // lỗi của lần kết nối gần nhất
 	sessions     map[string]*logs.Session
 	jobs         map[string]*Job
 	lives        map[string]*liveFeed // session ID → luồng Dozzle realtime
 	shutdownCh   chan struct{}
 	shutdownOnce sync.Once
+
+	ExitWithLastTab bool // đóng tab cuối cùng thì thoát app
+	tabMu           sync.Mutex
+	tabs            int
+	tabTimer        *time.Timer
 }
 
 func New(cfg *config.Config, st *store.Store, webFS embed.FS, authPass string) (*App, error) {
@@ -67,22 +75,56 @@ func New(cfg *config.Config, st *store.Store, webFS embed.FS, authPass string) (
 		jobs:       map[string]*Job{},
 		lives:      map[string]*liveFeed{},
 		shutdownCh: make(chan struct{}),
+		connecting: cfg.Configured(), // UI hỏi trạng thái trước khi goroutine chạy vẫn thấy "đang kết nối"
 	}
-	go app.reconnect() // kết nối MinIO chạy nền, không chặn khởi động
+	go app.connLoop() // kết nối MinIO chạy nền, không chặn khởi động
 	go app.gcLoop()
 	return app, nil
 }
 
-func (a *App) reconnect() {
+const connCheckEvery = 30 * time.Second
+
+// connLoop: kết nối lúc khởi động rồi định kỳ kiểm tra, rớt thì tự kết nối lại.
+func (a *App) connLoop() {
+	_ = a.connect()
+	for range time.Tick(connCheckEvery) {
+		a.checkConn()
+	}
+}
+
+func (a *App) checkConn() {
+	a.mu.Lock()
+	c, busy := a.client, a.connecting
+	a.mu.Unlock()
+	if busy || !a.cfg.Configured() {
+		return
+	}
+	if c != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		_, err := c.ListBuckets(ctx)
+		cancel()
+		if err == nil {
+			return
+		}
+		log.Printf("[minio] mất kết nối, đang kết nối lại: %v", err)
+	}
 	_ = a.connect()
 }
 
 // connect: đăng nhập + chọn chế độ kết nối tốt nhất (S3 API trực tiếp, nếu không
 // được thì qua MinIO Console). Trả về lỗi để UI hiển thị.
-func (a *App) connect() error {
+func (a *App) connect() (err error) {
+	a.connMu.Lock()
+	defer a.connMu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.connecting, a.connErr = false, err
+		a.mu.Unlock()
+	}()
 	a.mu.Lock()
 	a.client = nil
 	a.mode = ""
+	a.connecting = true
 	cfg := a.cfg
 	configured := cfg.Configured()
 	a.mu.Unlock()
@@ -114,6 +156,10 @@ func (a *App) connect() error {
 func (a *App) clientOr400(w http.ResponseWriter) s3x.StorageClient {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.client == nil && a.connecting {
+		fail(w, 503, fmt.Errorf("đang kết nối MinIO — đợi vài giây rồi thử lại"))
+		return nil
+	}
 	if a.client == nil {
 		fail(w, 400, fmt.Errorf("chưa kết nối được MinIO — kiểm tra .env / Cài đặt"))
 		return nil
@@ -183,6 +229,7 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("POST /api/test", a.handleTest)
 	mux.HandleFunc("GET /api/buckets", a.handleBuckets)
 	mux.HandleFunc("POST /api/pick-folder", a.handlePickFolder)
+	mux.HandleFunc("POST /api/copy-file", a.handleCopyFile)
 	mux.HandleFunc("GET /api/dates", a.handleDates)
 	mux.HandleFunc("POST /api/scan", a.handleScan)
 	mux.HandleFunc("POST /api/load", a.handleLoad)
@@ -199,6 +246,7 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("POST /api/import-local", a.handleImportLocal)
 	mux.HandleFunc("POST /api/import-upload", a.handleImportUpload)
 	mux.HandleFunc("POST /api/shutdown", a.handleShutdown)
+	mux.HandleFunc("GET /api/alive", a.handleAlive)
 	mux.HandleFunc("GET /api/live/containers", a.handleLiveContainers)
 	mux.HandleFunc("POST /api/live/start", a.handleLiveStart)
 
@@ -209,14 +257,21 @@ func (a *App) Routes() http.Handler {
 // ShutdownRequested cho phép main dừng HTTP server theo yêu cầu từ UI local.
 func (a *App) ShutdownRequested() <-chan struct{} { return a.shutdownCh }
 
+// isLocal: app chỉ nghe trên máy này → máy chạy server chính là máy người dùng.
+func (a *App) isLocal() bool {
+	return a.cfg.Host == "127.0.0.1" || a.cfg.Host == "localhost" || a.cfg.Host == "::1"
+}
+
 func (a *App) handleShutdown(w http.ResponseWriter, _ *http.Request) {
-	if a.cfg.Host != "127.0.0.1" && a.cfg.Host != "localhost" && a.cfg.Host != "::1" {
+	if !a.isLocal() {
 		fail(w, http.StatusForbidden, fmt.Errorf("chỉ được thoát từ app local"))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-	a.shutdownOnce.Do(func() { close(a.shutdownCh) })
+	a.requestShutdown()
 }
+
+func (a *App) requestShutdown() { a.shutdownOnce.Do(func() { close(a.shutdownCh) }) }
 
 // ---------- auth gate (VPS mode) ----------
 
@@ -295,9 +350,16 @@ func (a *App) handleState(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	clientOK := a.client != nil
 	mode := a.mode
+	connecting := a.connecting
+	connErr := ""
+	if a.connErr != nil {
+		connErr = a.connErr.Error()
+	}
 	a.mu.Unlock()
 	writeJSON(w, 200, map[string]any{
 		"version":     Version,
+		"connecting":  connecting,
+		"connError":   connErr,
 		"configured":  a.cfg.Configured(),
 		"clientReady": clientOK,
 		"mode":        mode,
@@ -360,10 +422,21 @@ func (a *App) handleSaveConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	a.cfg.Apply(fields)
 
-	// kết nối lại theo cấu hình mới (S3 API trực tiếp hoặc qua Console)
-	if err := a.connect(); err != nil {
-		fail(w, 502, err)
-		return
+	// chỉ đổi bucket: dùng lại kết nối đang có, đăng nhập + dò lại mất cả chục giây
+	_, bucketSet := fields[config.KeyBucket]
+	reused := false
+	a.mu.Lock()
+	if bucketSet && len(fields) == 1 && a.client != nil {
+		a.client = a.client.WithBucket(fields[config.KeyBucket])
+		reused = true
+	}
+	a.mu.Unlock()
+	// còn lại: kết nối lại theo cấu hình mới (S3 API trực tiếp hoặc qua Console)
+	if !reused {
+		if err := a.connect(); err != nil {
+			fail(w, 502, err)
+			return
+		}
 	}
 
 	if changedAuth {
@@ -579,7 +652,7 @@ func (a *App) handleScan(w http.ResponseWriter, r *http.Request) {
 	files := make([]ScanFile, 0, len(objs))
 	var total, cachedCount int64
 	for _, o := range objs {
-		cached := st.HasManifest(o.Key, o.Size)
+		cached := st.HasManifest(store.CacheKey(c.Bucket(), o.Key), o.Size)
 		if cached {
 			cachedCount++
 		}
@@ -669,7 +742,8 @@ func (a *App) handleSessionInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	if feed != nil {
 		feed.mu.Lock()
-		resp["live"] = map[string]string{"container": feed.name, "status": feed.status}
+		version, image := feed.versions()
+		resp["live"] = map[string]any{"container": feed.name, "status": feed.status, "stats": feed.usage(), "version": version, "image": image}
 		feed.mu.Unlock()
 	}
 	writeJSON(w, 200, resp)
@@ -682,6 +756,24 @@ func (a *App) handleEntries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	if list := q.Get("ids"); list != "" { // các dòng khớp bộ lọc, không liền nhau
+		parts := strings.Split(list, ",")
+		if len(parts) > 1000 {
+			fail(w, 400, fmt.Errorf("tối đa 1000 dòng mỗi lần"))
+			return
+		}
+		ids := make([]int64, len(parts))
+		for i, p := range parts {
+			n, err := strconv.ParseInt(p, 10, 64)
+			if err != nil {
+				fail(w, 400, fmt.Errorf("ids không hợp lệ"))
+				return
+			}
+			ids[i] = n
+		}
+		writeJSON(w, 200, map[string]any{"total": s.Total, "entries": s.ReadIDs(ids)})
+		return
+	}
 	from, _ := strconv.ParseInt(q.Get("from"), 10, 64)
 	count, _ := strconv.ParseInt(q.Get("count"), 10, 64)
 	if count <= 0 || count > 1000 {
@@ -713,12 +805,12 @@ func (a *App) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if from < 0 {
 		from = 0
 	}
-	matches, total, truncated, err := s.SearchFrom(from, q, level, max, r.Context())
+	ids, total, truncated, err := s.SearchFrom(from, q, level, max, r.Context())
 	if err != nil {
 		fail(w, 500, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"matches": matches, "total": total, "truncated": truncated})
+	writeJSON(w, 200, map[string]any{"ids": ids, "total": total, "truncated": truncated})
 }
 
 func (a *App) handleExport(w http.ResponseWriter, r *http.Request) {

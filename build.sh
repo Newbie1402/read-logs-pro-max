@@ -4,16 +4,16 @@
 set -e
 cd "$(dirname "$0")"
 
-export PATH="/opt/homebrew/bin:$PATH:/usr/local/go/bin:$PATH"
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/go/bin"
 export PATH="$PATH:$(go env GOPATH)/bin"
 mkdir -p dist
 
-make_mac_app() {
+make_mac_app() { # $1: kiến trúc chip (arm64|amd64)
 	app="dist/LogViewer.app"
 	echo "==> Tạo macOS app bundle để ghim vào Dock..."
 	rm -rf "$app"
 	mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-	cp dist/LogViewer-macOS-arm64 "$app/Contents/MacOS/LogViewer.bin"
+	cp "dist/LogViewer-macOS-$1" "$app/Contents/MacOS/LogViewer.bin"
 	cp macos/LogViewerLauncher.sh "$app/Contents/MacOS/LogViewer"
 	cp macos/Info.plist "$app/Contents/Info.plist"
 	if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
@@ -43,15 +43,23 @@ make_windows_icon() {
 	tmp="${TMPDIR:-/tmp}/LogViewer-win-icon"
 	rm -rf "$tmp"
 	mkdir -p "$tmp"
-for size in 16 32 48 256; do
+	# cỡ nhỏ dùng BMP: Windows không phải chỗ nào cũng vẽ được PNG dưới 256px
+	for size in 16 32 48 256; do
 		sips -z "$size" "$size" -s format png macos/LogViewer.svg --out "$tmp/icon-$size.png" >/dev/null
-done
+		[ "$size" = 256 ] || sips -s format ico "$tmp/icon-$size.png" --out "$tmp/icon-$size.ico" >/dev/null
+	done
 	python3 - "$tmp" "dist/LogViewer.ico" <<'PY'
 import os
 import struct, sys
 root = sys.argv[1]
 sizes = (16, 32, 48, 256)
-images = [open(os.path.join(root, f'icon-{size}.png'), 'rb').read() for size in sizes]
+def load(size):
+    if size == 256:
+        return open(os.path.join(root, 'icon-256.png'), 'rb').read()
+    ico = open(os.path.join(root, f'icon-{size}.ico'), 'rb').read()
+    length, start = struct.unpack_from('<II', ico, 14)
+    return ico[start:start + length]
+images = [load(size) for size in sizes]
 offset = 6 + 16 * len(images)
 with open(sys.argv[2], 'wb') as f:
     f.write(struct.pack('<HHH', 0, 1, len(images)))
@@ -66,12 +74,24 @@ PY
 
 build_windows() {
 	if command -v rsrc >/dev/null 2>&1 && [ -f dist/LogViewer.ico ]; then
-		rsrc -ico dist/LogViewer.ico -o LogViewer_windows_amd64.syso
+		rsrc -manifest windows/LogViewer.manifest -ico dist/LogViewer.ico -o LogViewer_windows_amd64.syso
+		cp LogViewer_windows_amd64.syso windows/ # commit file này: "Cai dat Windows.cmd" dùng để exe có icon
 	elif command -v windres >/dev/null 2>&1 && [ -f dist/LogViewer.ico ]; then
 		windres -O coff windows/LogViewer.rc -o LogViewer_windows_amd64.syso
+	else
+		echo "!!! Bản Windows sẽ KHÔNG có icon. Cài rsrc: go install github.com/akavel/rsrc@latest"
 	fi
 	GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/LogViewer-Windows-amd64.exe .
 	rm -f LogViewer_windows_amd64.syso
+
+	# gói gửi cho máy khác (cố ý không kèm .env vì chứa mật khẩu)
+	bundle="dist/LogViewer-Windows"
+	rm -rf "$bundle" "$bundle.zip"
+	mkdir -p "$bundle"
+	cp dist/LogViewer-Windows-amd64.exe "$bundle/LogViewer.exe"
+	cp "windows/Cai dat.cmd" "$bundle/Cai dat.cmd"
+	(cd dist && zip -qr LogViewer-Windows.zip LogViewer-Windows)
+	rm -rf "$bundle"
 }
 
 make_linux_bundle() {
@@ -89,9 +109,10 @@ case "${1:-all}" in
 	all)
 		;;
 	mac-app|--mac-app|--dock)
-		echo "==> Build macOS (Apple Silicon)..."
-		GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/LogViewer-macOS-arm64 .
-		make_mac_app
+		arch="$(go env GOARCH)" # đúng chip của máy đang build
+		echo "==> Build macOS ($arch)..."
+		go build -trimpath -ldflags="-s -w" -o "dist/LogViewer-macOS-$arch" .
+		make_mac_app "$arch"
 		exit 0
 		;;
 	*)
@@ -118,7 +139,7 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dis
 	make_linux_bundle amd64
 	make_linux_bundle arm64
 
-make_mac_app
+make_mac_app arm64
 
 # chỉ copy template .env nếu dist/.env chưa tồn tại (không ghi đè cấu hình thật)
 [ -f dist/.env ] || cp .env.example dist/.env

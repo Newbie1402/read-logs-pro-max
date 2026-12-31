@@ -3,6 +3,7 @@ package s3x
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -32,6 +33,7 @@ type StorageClient interface {
 	ListBuckets(ctx context.Context) ([]string, error)
 	Test(ctx context.Context) (int, error)
 	Bucket() string
+	WithBucket(bucket string) StorageClient
 }
 
 // Connect: lần lượt thử (1) S3 API URL đã biết/tự dò, (2) chế độ qua Console.
@@ -99,6 +101,17 @@ type ConsoleClient struct {
 	bucket string
 }
 
+// newConsoleTransport: transport riêng để kết nối lại sau khi máy ngủ không dùng nhầm kết nối TCP đã chết.
+// Chỉ dùng HTTP/1.1: HTTP/2 dồn mọi lượt tải song song vào chung 1 kết nối TCP.
+func newConsoleTransport() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.ForceAttemptHTTP2 = false
+	tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	tr.TLSClientConfig = &tls.Config{} // bản clone có thể đã chào "h2" với server
+	tr.MaxIdleConnsPerHost = 16        // mặc định 2: tải song song sẽ phải bắt tay TLS lại liên tục
+	return tr
+}
+
 func NewConsoleClient(consoleBase, user, pass, bucket string) (*ConsoleClient, error) {
 	base, err := NormalizeConsoleBase(consoleBase)
 	if err != nil {
@@ -108,22 +121,28 @@ func NewConsoleClient(consoleBase, user, pass, bucket string) (*ConsoleClient, e
 	if err != nil {
 		return nil, err
 	}
-	c := &ConsoleClient{base: base, user: user, pass: pass, bucket: bucket, hc: &http.Client{Jar: jar}}
-	if err := c.login(); err != nil {
+	hc := &http.Client{Jar: jar, Transport: newConsoleTransport()}
+	c := &ConsoleClient{base: base, user: user, pass: pass, bucket: bucket, hc: hc}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := c.login(ctx); err != nil {
 		return nil, err
 	}
 	// xác minh session đọc được bucket
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
 	if _, err := c.ListBuckets(ctx); err != nil {
 		return nil, fmt.Errorf("đã đăng nhập console nhưng không đọc được danh sách bucket: %v", err)
 	}
 	return c, nil
 }
 
-func (c *ConsoleClient) login() error {
+func (c *ConsoleClient) login(ctx context.Context) error {
 	body, _ := json.Marshal(map[string]string{"accessKey": c.user, "secretKey": c.pass})
-	resp, err := c.hc.Post(c.base+"/api/v1/login", "application/json", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/api/v1/login", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.hc.Do(req)
 	if err != nil {
 		return fmt.Errorf("không kết nối được console %s: %v", c.base, err)
 	}
@@ -139,7 +158,7 @@ func (c *ConsoleClient) login() error {
 	}
 }
 
-// do: gọi API console; nếu session hết hạn (401) → đăng nhập lại và thử thêm 1 lần.
+// do: gọi API console; nếu session hết hạn (401, hoặc 403 ở Console mới) → đăng nhập lại và thử thêm 1 lần.
 func (c *ConsoleClient) do(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
 	doReq := func() (*http.Response, error) {
 		req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
@@ -153,18 +172,20 @@ func (c *ConsoleClient) do(ctx context.Context, method, path string, body io.Rea
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode == 401 {
+	if resp.StatusCode == 401 || resp.StatusCode == 403 {
 		io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
-		if lerr := c.login(); lerr != nil {
+		if lerr := c.login(ctx); lerr != nil {
 			return nil, fmt.Errorf("phiên console hết hạn và đăng nhập lại lỗi: %v", lerr)
 		}
-		resp, err = doReq()
+		return doReq()
 	}
 	return resp, nil
 }
 
 func (c *ConsoleClient) Bucket() string { return c.bucket }
+
+func (c *ConsoleClient) WithBucket(b string) StorageClient { n := *c; n.bucket = b; return &n }
 
 func (c *ConsoleClient) ListBuckets(ctx context.Context) ([]string, error) {
 	resp, err := c.do(ctx, http.MethodGet, "/api/v1/buckets", nil)
@@ -213,8 +234,51 @@ func (c *ConsoleClient) Test(ctx context.Context) (int, error) {
 
 // listObjectsForPrefix: liệt kê object dưới 1 prefix (recursive) qua console API.
 func (c *ConsoleClient) listObjectsForPrefix(ctx context.Context, prefix string) ([]Object, error) {
-	path := fmt.Sprintf("/api/v1/buckets/%s/objects?prefix=%s&recursive=true",
-		url.PathEscape(c.bucket), url.QueryEscape(prefix))
+	limit, offset := 100, 0
+	seen := make(map[string]bool)
+	var out []Object
+	expand := false
+	for {
+		rows, err := c.listObjectPage(ctx, prefix, limit, offset)
+		if err != nil {
+			return nil, err
+		}
+		if len(rows) == 0 {
+			return out, nil
+		}
+		before := len(seen)
+		for _, m := range rows {
+			name := pickStr(m, "name", "Name", "key", "Key")
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			if pickBool(m, "is_dir", "isDir", "is_prefix", "isPrefix") {
+				continue
+			}
+			out = append(out, Object{
+				Key: name, Date: dateOfKey(name), Hour: parseHour(name),
+				Size: int64(pickF64(m, "size", "Size")),
+			})
+		}
+		if !expand && len(seen) > before {
+			offset += len(rows)
+			continue
+		}
+		// Một số bản Console bỏ qua offset và luôn trả về đầu danh sách.
+		// Tăng limit từ đầu cho tới khi không còn key mới.
+		if expand && len(seen) == before {
+			return out, nil
+		}
+		expand = true
+		offset = 0
+		limit *= 2
+	}
+}
+
+func (c *ConsoleClient) listObjectPage(ctx context.Context, prefix string, limit, offset int) ([]map[string]any, error) {
+	path := fmt.Sprintf("/api/v1/buckets/%s/objects?prefix=%s&recursive=true&limit=%d&offset=%d",
+		url.PathEscape(c.bucket), url.QueryEscape(prefix), limit, offset)
 	resp, err := c.do(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
@@ -237,20 +301,7 @@ func (c *ConsoleClient) listObjectsForPrefix(ctx context.Context, prefix string)
 		}
 		rows = wrapped.Objects
 	}
-	out := make([]Object, 0, len(rows))
-	for _, m := range rows {
-		name := pickStr(m, "name", "Name", "key", "Key")
-		if name == "" || pickBool(m, "is_dir", "isDir", "is_prefix", "isPrefix") {
-			continue
-		}
-		out = append(out, Object{
-			Key:  name,
-			Date: dateOfKey(name),
-			Hour: parseHour(name),
-			Size: int64(pickF64(m, "size", "Size")),
-		})
-	}
-	return out, nil
+	return rows, nil
 }
 
 func (c *ConsoleClient) ListDates(ctx context.Context) ([]string, error) {
