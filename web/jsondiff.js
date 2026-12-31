@@ -1,10 +1,21 @@
 'use strict';
 /* So sánh 2 JSON theo cấu trúc → danh sách dòng [trái, phải, loại], loại: '' | 'chg' | 'del' | 'add' */
 
+// 3.41E+4 → 34100; dời dấu phẩy trên chuỗi để không mất chữ số
+function plainNum(s) {
+  const m = /^(-?)(\d+)(?:\.(\d+))?e([+-]?\d+)$/i.exec(s);
+  if (!m || Math.abs(m[4]) > 400) return s; // số mũ quá lớn sẽ ra chuỗi dài làm treo trình duyệt
+  let digits = m[2] + (m[3] || ''), at = m[2].length + +m[4];
+  if (at < 1) { digits = '0'.repeat(1 - at) + digits; at = 1; }
+  digits = digits.padEnd(at, '0');
+  const frac = digits.slice(at);
+  return m[1] + digits.slice(0, at).replace(/^0+(?=\d)/, '') + (frac && '.' + frac);
+}
+
 // số nguyên vượt 2^53 giữ dạng chữ gốc, nếu không 2 ID dài khác nhau sẽ bị báo là giống
 function parseJsonExact(text) {
   return JSON.parse(text, (k, v, ctx) =>
-    (typeof v === 'number' && Math.abs(v) > Number.MAX_SAFE_INTEGER && ctx ? ctx.source : v));
+    (typeof v === 'number' && Math.abs(v) > Number.MAX_SAFE_INTEGER && ctx ? plainNum(ctx.source) : v));
 }
 
 // giữ đúng cách viết số trong bản gốc (ID dài, 1.10) khi in lại; số bị đổi thành object đặc biệt nên chỉ dùng để in
@@ -38,4 +49,4 @@ function diffJson(a, b) {
   return rows;
 }
 
-if (typeof module !== 'undefined') module.exports = { parseJsonExact, parseJsonRaw, diffJson };
+if (typeof module !== 'undefined') module.exports = { plainNum, parseJsonExact, parseJsonRaw, diffJson };

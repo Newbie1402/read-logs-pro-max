@@ -714,7 +714,7 @@ function colorJson(s) {
     } else if (ch >= '0' && ch <= '9' || (ch === '-' && s[i + 1] >= '0' && s[i + 1] <= '9')) {
       let j = i + 1;
       while (j < s.length && /[-+.0-9eE]/.test(s[j])) j++;
-      push('jn', s.slice(i, j));
+      push('jn', plainNum(s.slice(i, j)));
       i = j;
     } else if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
       let j = i;
