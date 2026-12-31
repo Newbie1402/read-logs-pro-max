@@ -4,7 +4,7 @@
 // mảng nhiều object phẳng → mỗi phần tử 1 dòng, mỗi khóa 1 cột (như Preview của Postman)
 // còn lại → khóa/giá trị xếp dọc; phần lồng nhau là 1 mục đóng/mở chiếm hết bề ngang, không đẩy bảng rộng ra
 function jsonTable(v, nested = false) {
-  const isObj = (x) => x !== null && typeof x === 'object';
+  const isObj = (x) => x !== null && typeof x === 'object' && !(JSON.isRawJSON && JSON.isRawJSON(x)); // rawJSON: số giữ nguyên bản gốc
   const inline = (x) => !isObj(x) || !Object.keys(x).length || (Array.isArray(x) && !x.some(isObj));
   const val = (x) => colorJson(JSON.stringify(x));
   if (Array.isArray(v) && v.length > 1 && v.every((x) => isObj(x) && !Array.isArray(x) && Object.values(x).every(inline))) {

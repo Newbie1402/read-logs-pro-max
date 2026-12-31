@@ -24,3 +24,4 @@ runtime/
 .DS_Store
 Thumbs.db
 *.png
+!docs/images/*.png

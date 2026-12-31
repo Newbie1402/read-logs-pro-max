@@ -36,3 +36,10 @@ test('JSON gốc: object, mảng thành mục đóng/mở; rỗng hoặc ngoặc
     '<div class="jl" data-n="3">    {}</div><div class="jl" data-n="4">  ],</div></details>' +
     '<div class="jl" data-n="5">  "b": "{"</div><div class="jl" data-n="6">}</div></details>');
 });
+
+test('bảng giữ nguyên số dài và số 0 cuối', { skip: !JSON.rawJSON }, () => {
+  const { parseJsonRaw } = require('../web/jsondiff.js');
+  const html = jsonTable(parseJsonRaw('{"id":12345678901234567890,"rows":[{"p":1.10},{"p":2}]}'));
+  assert.match(html, /12345678901234567890/);
+  assert.match(html, /1\.10/);
+});
