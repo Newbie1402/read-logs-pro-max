@@ -1,83 +1,312 @@
 # Log Viewer
 
-Ứng dụng đọc log từ MinIO, chạy local trên **macOS** và **Windows**, giao diện web tối giản.
-Một file nhị phân duy nhất ~9 MB, không cần cài đặt gì thêm, RAM chỉ chiếm vài chục MB.
+Xem log cũ trên MinIO và log đang chạy trên Dozzle trong cùng một màn hình, không phải tải tay, giải nén hay mở file vài trăm MB bằng editor.
 
-> Dành cho hệ thống cần xem log hằng ngày (cấu trúc bucket theo ngày/giờ) mà không muốn mở Console của MinIO + giải nén thủ công mỗi lần.
+Chạy trên **macOS, Windows, Linux** hoặc đặt trên VPS cho cả team. Chỉ có một file chạy khoảng 10 MB, giao diện mở trong trình duyệt.
+
+![Log Viewer đang mở log, khung bên phải hiện JSON của dòng đang trỏ vào dạng bảng](docs/images/json-panel.png)
+
+- **Tìm trong 1 triệu dòng mất khoảng 0,2 giây**, server dùng khoảng 60 MB RAM ([số đo](#nhanh-cỡ-nào)).
+- **Hai tab**: *Log theo ngày* để tra lỗi cũ, *Realtime* để theo dõi log đang chạy.
+- **Đọc JSON ngay trong log**: xem dạng bảng, tìm, so sánh, tính nhanh, sửa JSON lỗi.
+- **Bấm vào traceId** là thấy request và response đi cùng nhau.
+- **Log không rời khỏi hệ thống của bạn**: app chỉ nói chuyện với MinIO và Dozzle.
+
+**Mục lục**: [Có gì hơn](#có-gì-hơn-cách-xem-log-thông-thường) · [Bắt đầu nhanh](#bắt-đầu-nhanh) · [Tính năng](#tính-năng) · [Cách dùng](#cách-dùng-theo-tình-huống) · [Phím tắt](#phím-tắt--thao-tác-nhanh) · [Tốc độ](#nhanh-cỡ-nào) · [Cài đặt & cấu hình](#cài-đặt--cấu-hình) · [Deploy](#deploy-lên-vps-cho-cả-team-dùng-chung) · [Kỹ thuật](#build-từ-nguồn) · [Sự cố](#xử-lý-sự-cố) · [Giấy phép](#giấy-phép)
+
+---
+
+## Có gì hơn cách xem log thông thường
+
+| Việc cần làm | Cách thông thường | Log Viewer |
+|---|---|---|
+| Xem log hôm trước | Vào MinIO Console, tải từng file `.tar.gz`, giải nén, mở từng file | Chọn khoảng ngày → **Quét** → **Tải & mở logs**, các file được nối theo giờ |
+| Mở lại log đã xem | Tìm lại file đã tải | Lấy từ cache, 1 triệu dòng trong 0,09 giây |
+| Mở log hàng triệu dòng | Editor phải nạp cả file | Chỉ đọc và vẽ phần đang nhìn |
+| Lọc nhiều điều kiện | Nối nhiều lệnh `grep`, dễ mất stack trace | `timeout level:ERROR -health`, stack trace đi cùng dòng lỗi |
+| Xem ngữ cảnh quanh dòng tìm được | Nhớ số dòng rồi mở lại file | Bấm **con mắt** để tới đúng dòng đó trong log tổng |
+| Tìm response của một request | Copy traceId rồi tìm lại | Bấm vào traceId |
+| Đọc JSON dài trên một dòng | Copy sang trang format JSON bên ngoài | Rê chuột hoặc bấm vào, dữ liệu không rời khỏi app |
+| Chuyển giữa log cũ và log đang chạy | Hai công cụ, hai cách tìm | Hai tab, cùng bộ lọc và cách đọc JSON |
+
+**Khi nào không hợp:** app được làm cho log kiểu **Spring Boot**. Mỗi bản ghi phải bắt đầu bằng thời gian dạng `2026-09-30T08:15:00`; file không có dòng nào như vậy sẽ không hiện gì. App chỉ để đọc và tìm log, không có cảnh báo hay biểu đồ thống kê.
+
+---
+
+## Bắt đầu nhanh
+
+1. **Cài**: tải source về rồi chạy file cài. Máy chưa có Go thì file cài tự tải bản dùng tạm.
+   - Windows: bấm đúp `Cai dat Windows.cmd`
+   - macOS / Linux: `sh "Cai dat Mac-Linux.command"`
+2. **Đăng nhập**: mở **Log Viewer**, nhập URL trang MinIO Console cùng tài khoản bạn vẫn dùng. Bucket để trống cũng được, app sẽ gợi ý.
+3. **Xem log**: bấm **24 giờ** → **Quét** → **Tải & mở logs**.
+4. **Muốn xem realtime**: vào **Cài đặt**, điền phần Dozzle, rồi **Quét container** → **Xem realtime**.
+
+Không có MinIO vẫn dùng được: bấm ra ngoài khung đăng nhập để đóng nó, rồi bấm **Mở file .tar.gz** để đọc file có sẵn trên máy, hoặc **{ } JSON** để format JSON.
 
 ---
 
 ## Tính năng
 
-### Kết nối MinIO
-- **Đăng nhập bằng trang MinIO Console** — chỉ cần URL console + username/password (giống lúc đăng nhập web), không cần tự tìm access key/secret key.
-- **Tự dò S3 API** (cùng domain hoặc cổng 9000) và lưu lại để lần sau kết nối ngay.
-- **Chế độ dự phòng qua Console**: nếu VPS chỉ proxy console ra ngoài (S3 API không public), app tự chuyển sang dùng session console để liệt kê/tải log — không cần sửa gì trên server.
-- Dán cả link `/browser/<bucket>` vào ô URL là app tự nhận bucket; hoặc bấm **Lấy danh sách** để chọn từ danh sách bucket của user.
-- Mở được cả file `.tar.gz` **đã tải sẵn trên máy**.
+### Tab "Log theo ngày": tra lỗi cũ
 
-### Xem log
-- Hai tab **Log theo ngày** (MinIO) và **Realtime** (Dozzle) trên đầu trang: bấm để chuyển qua lại, mỗi bên giữ nguyên bộ lọc và vị trí đang đọc.
-- Xem **Realtime** thì đầu trang hiện **CPU / RAM** của container (cộng mọi replica), chuyển vàng từ 80% và đỏ từ 90% giới hạn. Dòng LIVE có **phiên bản đang chạy** (tag của image), rê chuột để xem tên image đầy đủ.
-- **Đổi nhanh service** bằng ô chọn cạnh logo: đang xem Realtime thì đổi container, đang xem Log theo ngày thì đổi bucket (app tự quét và mở cùng khoảng ngày). Bộ lọc đang dùng được giữ nguyên.
-- Mở realtime hoặc file nặng có màn hình chờ (bấm **Hủy** hoặc `Esc` để dừng). Luồng realtime bị đóng do máy ngủ lâu thì app tự nối lại và giữ nguyên bộ lọc.
-- Chọn khoảng ngày + nút nhanh **24 giờ / 7 ngày / 30 ngày** → Quét → Tải & mở. File gộp theo đúng thứ tự thời gian.
-- Trình đọc **virtualized** — vài triệu dòng vẫn cuộn mượt (chỉ render và giữ trong RAM phần đang nhìn, kể cả khi đang lọc).
-- **Tự xuống dòng** bật/tắt (như Option+Z trong VSCode) — phím tắt `Alt+Z` / `⌥Z`.
-- **Giờ hiển thị theo giờ máy (UTC+7)** hoặc UTC gốc, đổi 1 bấm.
-- **Cỡ chữ log** 11–16px (`A−` / `A+`, chỉ đổi vùng log và JSON) và 4 **bảng màu**: Tối, Tối dịu mắt, Sáng, Mù màu đỏ–lục — đều trong menu **Hiển thị**, được ghi nhớ. ERROR có dấu ✕, WARN có dấu ▲ để không phụ thuộc vào màu.
-- Cột **Thread** và **Logger** ẩn mặc định cho rộng chỗ đọc, bật lại trong menu **Hiển thị** (app nhớ lựa chọn).
-- Realtime: nút **LIVE** nháy khi đang bám theo log mới; cuộn lên thì chuyển sang **Tạm dừng** và hiện nút `↓ N dòng mới` ở góc, bấm vào để về cuối và chạy tiếp.
-- Level có vạch màu ở đầu dòng: ERROR / WARN / INFO / DEBUG; dòng ERROR có nền gợn đỏ nhẹ.
-- Stack trace / exception được gộp vào đúng dòng log cha.
-- **Kéo giãn từng cột** (thời gian, thread, logger…) — độ rộng được ghi nhớ.
-- **Tìm kiếm nhiều điều kiện** không phân biệt hoa thường + lọc theo level, từ khớp được **tô nổi** ngay trong dòng. Hỗ trợ `AND` ngầm định, `OR`, cụm từ trong dấu ngoặc kép, loại trừ bằng `-`, và field `level:`, `thread:`, `logger:`. Ví dụ: `/seat OR /issue` hoặc `timeout level:ERROR thread:tomcat -health`. Truy vấn văn bản thuần nhiều từ vẫn được giữ như một cụm liên tục để tương thích.
-- Có thể chọn nhiều level cùng lúc (ví dụ `ERROR` + `WARN`); giữ **Shift** khi bấm level để loại trừ level đó.
-- Bấm **biểu tượng con mắt** ở đầu kết quả search để mở đúng dòng đó trong log tổng (bấm vào nội dung không nhảy nữa, bôi đen copy thoải mái); dòng đích được căn giữa và tô sáng để đọc thêm context trước/sau.
-- Khi đang lọc, bấm **Xuất .txt.gz** để tải toàn bộ kết quả thành file text nén, tiện gửi cho người khác xem.
-- **Nhảy tới dòng #** bất kỳ, nút Về cuối, copy nguyên dòng bằng cách bấm vào số dòng.
+**Được gì:** không còn phải tải và mở từng file. Chọn ngày là có một dòng log liền mạch, đúng thứ tự giờ.
 
-### Ghép cặp request / response
-- Dòng log bắt đầu bằng `[traceId]`, hoặc có `[traceId]` ở tiêu đề dưới vạch kẻ `═════`: **bấm vào traceId** (có nút ⇄) để mở khung hiện mọi dòng cùng traceId và khoảng thời gian giữa chúng. Danh sách log và bộ lọc phía sau giữ nguyên.
-- Trong khung vẫn bấm được JSON, so sánh, copy dòng, hoặc con mắt để tới dòng đó trong log tổng.
+![Trang chủ: chọn khoảng ngày để tải log từ MinIO, hoặc chọn container để xem realtime](docs/images/home.png)
 
-### JSON trong log
-- **Rê chuột** vào đoạn `{...}` → xem nhanh ở panel bên phải.
-- **Bấm** vào đoạn → mở **popup** giữa màn hình.
-- 2 chế độ xem **Bảng** (mảng object phẳng thành dòng/cột như Preview của Postman, dữ liệu lồng nhau thành mục bấm để đóng/mở) hoặc **JSON** (format có màu, có số dòng, thanh dọc mỗi cấp một màu nối đầu–cuối khối (trỏ vào thì sáng, bấm để giữ sáng), bấm dòng có ▼ để thu gọn từng object / mảng) — lựa chọn được ghi nhớ.
-- **Tìm trong JSON** ở cả khung bên phải lẫn popup: gõ tên trường, `Enter` / `Shift+Enter` để tới chỗ sau / trước.
-- **Tính nhanh**: bấm vào số trong JSON / Bảng / khung so sánh để đưa vào thanh tính, chọn `+ − × ÷` cho số kế tiếp, sửa tay được cả ngoặc. Phép tính được giữ khi mở JSON khác.
-- Ghim panel (đang tìm thì tự ghim), copy JSON gốc, hoặc **Copy file** để có sẵn file `.json` trong clipboard dán vào khung chat (chạy trên VPS thì tải file về).
-- **So sánh 2 JSON**: bấm nút mũi tên hai chiều ở dòng thứ nhất rồi dòng thứ hai (hoặc mở **So sánh JSON** trên thanh công cụ và dán tay); chỗ khác giá trị, thiếu, thừa được tô màu.
+**Cách dùng**
+1. Chọn ngày **Từ / Đến**, hoặc bấm **24 giờ / 7 ngày / 30 ngày** (bấm là quét luôn; nút 24 giờ lọc theo đúng giờ, không lấy dư cả ngày).
+2. Xem số file, tổng dung lượng và số file đã có trong cache, rồi bấm **Tải & mở logs**.
+3. Đang tải mà muốn dừng thì bấm **Hủy**.
 
-### Quản lý bộ nhớ
-- **Stream từ MinIO, giải nén trực tiếp** — mặc định không lưu file `.tar.gz` về đĩa, chỉ giữ log đã giải nén trong thư mục cache.
-- File đã tải rồi → lần mở sau **không tải lại**.
-- Màn hình **Cache**: xem dung lượng từng ngày, xóa từng ngày / xóa hết, mở thư mục cache trong Finder/Explorer.
-- **Tự dọn** cache cũ hơn N ngày khi mở app (mặc định 14, cấu hình được).
-- Chọn thư mục cache bằng **dialog của máy** (Finder/Explorer), không cần gõ tay.
+**Nên biết**
+- App tải 8 file cùng lúc. Rớt mạng thì tự thử lại, tối đa 3 lần mỗi file; file nào hỏng thì báo riêng, các file còn lại vẫn mở được.
+- Đang tải vẫn xem log khác được. Tải xong app chỉ báo, không giật màn hình.
+- Đăng nhập bằng **tài khoản MinIO Console**, không cần access key riêng. App tự dò S3 API; server không mở S3 API ra ngoài thì app lấy log qua Console.
+- Mỗi lần tối đa 400 ngày và 3.000 file.
+
+### Tab "Realtime": theo dõi log đang chạy
+
+**Được gì:** thấy lỗi gần như ngay khi nó xảy ra (trễ khoảng 1 giây), kèm CPU, RAM và phiên bản đang chạy trên cùng màn hình.
+
+![Tab Realtime: nút LIVE, CPU, RAM và phiên bản đang chạy của container](docs/images/realtime.png)
+
+**Cách dùng**
+1. Chọn container, chỉnh số phút **Lấy lùi** nếu cần log cũ (mặc định 90 phút, tối đa 24 giờ), rồi bấm **Xem realtime**.
+2. Nút **LIVE** đang nháy là đang bám dòng mới. Cuộn lên để đọc thì app tạm dừng và đếm `↓ N dòng mới`; bấm vào đó để về cuối.
+3. Lọc như bình thường: dòng mới về cũng được lọc luôn, nên có thể bật **ERROR** rồi để đó theo dõi.
+
+**Nên biết**
+- CPU / RAM chuyển vàng từ 80% và đỏ từ 90% giới hạn. Rê chuột vào phiên bản để xem tên image đầy đủ.
+- Service nhiều replica được gộp chung. Container redeploy, rớt mạng hay máy ngủ dậy thì app tự nối lại và giữ bộ lọc.
+
+### Chuyển tab, đổi service không mất chỗ đang đọc
+
+**Được gì:** so log cũ với log đang chạy, hoặc lần lỗi qua nhiều service mà không phải tìm lại từ đầu.
+
+- Bấm qua lại giữa hai tab: mỗi bên **giữ nguyên bộ lọc và vị trí đang đọc**. Chấm xanh trên tab nghĩa là bên đó đang có log mở sẵn.
+- Ô chọn cạnh logo đổi sang service khác. Ở Realtime là đổi container; ở Log theo ngày là đổi bucket, app **tự tải cùng khoảng ngày và áp lại bộ lọc đang dùng**. Đổi lỗi hoặc bấm Hủy thì log cũ vẫn còn đó.
+- Tải lại trang (F5) vẫn mở lại đúng log đang xem.
+
+### Tìm kiếm & lọc
+
+**Được gì:** gõ một dòng là ra lỗi cần tìm, có đủ stack trace.
+
+![Tìm timeout level:ERROR -health: từ khớp được tô nổi, stack trace đi cùng dòng lỗi](docs/images/search.png)
+
+| Gõ vào ô tìm | Kết quả |
+|---|---|
+| `connection reset` | Đúng cụm "connection reset" |
+| `/seat OR /issue` | Có một trong hai |
+| `"đặt vé" AND "thất bại"` | Có cả hai cụm |
+| `timeout -health` | Có `timeout`, bỏ dòng có `health` |
+| `level:ERROR thread:tomcat logger:bank` | Lọc theo level, thread, logger |
+
+Không phân biệt hoa thường (với chữ không dấu).
+
+**Không muốn nhớ cú pháp?** Bấm **＋ Bộ lọc**, mỗi dòng một điều kiện, chọn `AND` / `OR` / `IS NOT`:
+
+![Bộ lọc nhiều điều kiện: mỗi dòng một điều kiện, chọn AND, OR hoặc IS NOT](docs/images/filter.png)
+
+Có `OR` thì mỗi vế được xét riêng: `A OR B -C` nghĩa là "A, hoặc B mà không có C". Muốn bỏ C ở cả hai vế thì gõ `A -C OR B -C`, hoặc dùng **＋ Bộ lọc**: `IS NOT` ở đó luôn bỏ C ở mọi vế.
+
+**Tìm thấy rồi thì sao?**
+- Bấm **con mắt** để tới đúng dòng đó trong log tổng, đọc tiếp những gì xảy ra trước và sau.
+- Bấm nhiều nút level cùng lúc, ví dụ `ERROR` + `WARN`. Giữ **Shift** khi bấm để loại level đó ra.
+- **Xuất .txt.gz** để gửi toàn bộ kết quả lọc cho người khác. Màn hình hiện tối đa 100.000 dòng khớp, file xuất ra thì không giới hạn.
+- Biết sẵn số dòng: **Hiển thị → Đến dòng**, gõ số rồi `Enter`.
+
+### Ghép request / response theo traceId
+
+**Được gì:** biết ngay request nào nhận về gì và mất bao lâu, kể cả khi log của nhiều người dùng nằm xen nhau.
+
+![Khung hiện request và response cùng traceId, cách nhau 420 ms](docs/images/trace.png)
+
+**Cách dùng:** bấm vào traceId có nút ⇄. Khung mở ra có mọi dòng cùng traceId (tối đa 200) và khoảng thời gian từ dòng đầu tới dòng cuối. Trong khung vẫn mở, so sánh được JSON; bộ lọc phía sau giữ nguyên.
+
+**Nên biết:** nhận dạng được dòng bắt đầu bằng `[traceId]`, hoặc có `[traceId]` ở tiêu đề dưới vạch kẻ `═════`. Đang xem Realtime mà response chưa về thì cứ để khung mở, có là app tự thêm vào.
+
+### Công cụ JSON
+
+**Được gì:** không phải copy dữ liệu khách hàng lên trang format JSON bên ngoài nữa. Mọi thứ nằm ngay trong app.
+
+**Xem JSON trong log**
+- Rê chuột vào đoạn `{...}` để xem ở khung bên phải, bấm vào để mở popup. **Ghim** để giữ JSON đang xem.
+- **Bảng**: danh sách object thành hàng và cột, dễ dò. **JSON**: có màu, số dòng, bấm ▼ để thu gọn từng khối, thanh dọc nối đầu với cuối khối.
+- Gõ tên trường để tìm, `Enter` / `Shift+Enter` để tới chỗ sau / trước.
+- **ID dài và số lẻ giữ nguyên như bản gốc** (`12345678901234567890`, `1.10`), không bị làm tròn như nhiều công cụ chạy trên trình duyệt. Cần trình duyệt bản mới.
+- **Copy** nội dung, hoặc copy thành file `.json` để dán vào khung chat (bản chạy trên VPS thì tải file về).
+
+**So sánh 2 JSON**: tìm xem lần chạy lỗi khác lần chạy đúng ở đâu
+
+![So sánh 2 JSON: các trường khác giá trị được tô vàng](docs/images/compare.png)
+
+Bấm mũi tên hai chiều ở dòng thứ nhất, rồi ở dòng thứ hai; hoặc bấm **So sánh JSON** và dán tay. Vàng là khác giá trị, đỏ là chỉ có bên trái, xanh là chỉ có bên phải. Khác thứ tự trường không bị tính là khác nhau; mảng thì so theo vị trí.
+
+**JSON Formatter**: dán JSON bất kỳ, sai thì sửa giúp
+
+![JSON Formatter: JSON lỗi đã được sửa, xem dạng bảng](docs/images/formatter.png)
+
+Bấm **{ } JSON** trên đầu trang rồi dán vào. JSON sai thì app chỉ ra chỗ bị lỗi. Lỗi nhẹ như thiếu ngoặc, thiếu hoặc dư dấu phẩy, bị cắt ở cuối, hay nhiều JSON dán liền nhau thì có nút **Sửa nhanh** (ảnh trên là sau khi sửa). Rê chuột vào nút để xem trước app sẽ sửa gì, `Ctrl/Cmd+Z` để hoàn lại.
+
+**Tính nhanh**: cộng tiền ngay trên JSON
+
+![Thanh tính nhanh: bấm vào các số trong JSON để cộng giá vé và thuế](docs/images/calc.png)
+
+Bấm lần lượt vào các số để cộng dồn, đổi phép tính bằng `+ − × ÷`, hoặc gõ tay cả dấu ngoặc. Mở JSON khác thì phép tính vẫn còn, nên cộng được số từ nhiều dòng log.
+
+### Giao diện
+
+**Được gì:** đọc log lâu đỡ mỏi mắt, và ai cũng phân biệt được mức lỗi. Tất cả nằm trong menu **Hiển thị** và được nhớ cho lần sau.
+
+- **4 bảng màu**: Tối, Tối dịu mắt, Sáng, Mù màu đỏ–lục. ERROR có dấu ✕, WARN có dấu ▲ nên không phải phân biệt chỉ bằng màu.
+- Cỡ chữ log 11–16px, tự ngắt dòng, giờ máy hoặc giờ UTC, ẩn / hiện cột Thread và Logger.
+- Kéo mép cột để đổi độ rộng.
+
+| Tối | Tối dịu mắt |
+|---|---|
+| ![Bảng màu Tối](docs/images/theme-dark.png) | ![Bảng màu Tối dịu mắt](docs/images/theme-soft.png) |
+| **Sáng** | **Mù màu đỏ–lục** |
+| ![Bảng màu Sáng](docs/images/theme-light.png) | ![Bảng màu Mù màu đỏ–lục](docs/images/theme-colorblind.png) |
+
+<sub>Ảnh trong README chụp từ app thật với dữ liệu giả.</sub>
+
+### Gọn nhẹ và riêng tư
+
+- **Không cài thêm gì**: một file chạy, không cần database hay Node.js. Trên macOS, đóng tab trình duyệt là app tự thoát.
+- **Log không đi qua dịch vụ nào khác**: app chỉ nói chuyện với MinIO và Dozzle của bạn. Mặc định chỉ máy bạn mở được; đặt trên VPS thì khóa bằng mật khẩu.
+- **Không đầy ổ đĩa**: bấm **Cache** để xem và xóa log theo từng ngày. Log cũ hơn 14 ngày được tự dọn khi mở app (đổi được trong **Cài đặt**). File gốc trên MinIO không bị ảnh hưởng.
 
 ---
 
-## Gửi app cho người khác (chỉ cần gửi source)
+## Cách dùng theo tình huống
 
-**Người gửi**: commit xong thì đóng gói bằng lệnh dưới. Đừng nén tay cả thư mục, vì sẽ kèm theo `.env` (mật khẩu) và log trong `dist/`.
+**Khách báo lỗi lúc 9 giờ sáng hôm qua**
+1. Tab **Log theo ngày** → chọn ngày → **Quét** → **Tải & mở logs**.
+2. Tìm mã đơn hoặc `timeout level:ERROR`.
+3. Bấm **con mắt** ở dòng nghi ngờ để đọc các dòng trước và sau nó.
+4. Bấm **traceId** để xem request đã gửi gì và nhận về gì.
 
-```sh
-git archive --format=zip --prefix=LogViewer/ -o ~/Desktop/LogViewer-source.zip HEAD
+**Vừa deploy, muốn xem có lỗi không**
+1. Tab **Realtime** → chọn container → **Xem realtime**.
+2. Kiểm tra phiên bản ở dòng LIVE đã đúng bản mới chưa.
+3. Bấm **ERROR** và **WARN** để chỉ hiện hai level này, rồi để LIVE chạy.
+
+**Cùng một API, lần được lần lỗi**
+1. Tìm tên API, bấm mũi tên hai chiều ở dòng chạy đúng, rồi ở dòng bị lỗi.
+2. Xem các trường được tô màu trong khung so sánh.
+
+**Lỗi đi qua nhiều service**
+1. Lọc theo mã đơn hoặc traceId ở service đầu tiên.
+2. Đổi service ở ô cạnh logo. App mở cùng khoảng ngày và áp lại bộ lọc đó, chỉ việc đọc tiếp.
+
+**Đối chiếu tiền trong response**
+1. Bấm vào đoạn JSON, rồi bấm lần lượt các số cần cộng.
+2. Tổng hiện ở thanh tính bên dưới; mở JSON của dòng khác để cộng tiếp.
+
+**Gửi log cho người khác**
+- Một dòng: bấm vào **số dòng** để copy. Cả kết quả lọc: **Xuất .txt.gz**. Một đoạn JSON: **Copy file**.
+
+---
+
+## Phím tắt & thao tác nhanh
+
+`Alt` là phím `⌥` trên Mac.
+
+| Thao tác | Chức năng |
+|---|---|
+| `Ctrl/Cmd+F` | Tới ô tìm (đang mở JSON thì tìm trong JSON) |
+| `Enter` / `Shift+Enter` trong ô tìm JSON | Chỗ khớp sau / trước |
+| `Alt+Z` | Bật / tắt tự ngắt dòng |
+| `Alt+=` / `Alt+-` | Tăng / giảm cỡ chữ log |
+| `Esc` | Đóng khung trên cùng, hoặc hủy khi đang mở log |
+| `Shift` + bấm level | Loại trừ level đó |
+| Bấm **số dòng** | Copy nguyên dòng log |
+| Bấm **con mắt** (khi đang lọc) | Tới dòng đó trong log tổng |
+| Bấm **mũi tên hai chiều** ở 2 dòng | So sánh JSON của 2 dòng |
+| Rê chuột / bấm vào `{...}` | Xem nhanh / mở popup JSON |
+| Bấm vào dòng | Tô sáng dòng để theo dõi |
+
+---
+
+## Nhanh cỡ nào
+
+Tìm một từ chỉ xuất hiện một lần, nằm gần cuối log **1 triệu dòng** (213 MB):
+
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"xyChart":{"plotColorPalette":"#2a78d6","backgroundColor":"#ffffff","titleColor":"#222222","xAxisLabelColor":"#222222","yAxisLabelColor":"#222222","yAxisTitleColor":"#222222"}},"xyChart":{"width":760,"height":260}}}%%
+xychart-beta horizontal
+    title "Thời gian một lần tìm trong 1 triệu dòng (thấp hơn là tốt hơn)"
+    x-axis ["Log Viewer: 0,20 s", "grep -i, file đã giải nén: 2,16 s", "tar + grep -i, file nén: 2,15 s"]
+    y-axis "Giây" 0 --> 2.5
+    bar [0.205, 2.165, 2.154]
 ```
 
-**Người nhận**: giải nén rồi chạy file cài. File này tự nhận diện máy, build, cài và tạo icon **Log Viewer**; máy chưa có Go thì tự tải bản dùng tạm (70–80 MB, cần mạng). Chạy lại file cài của source mới để cập nhật, cấu hình được giữ nguyên.
+Log dài ra thì thời gian tìm tăng gần như theo tỉ lệ:
 
-- **Windows**: bấm đúp `Cai dat Windows.cmd`. Nếu hiện "Windows protected your PC" thì bấm **More info → Run anyway**.
-- **macOS**: mở Terminal, gõ `sh ` (có dấu cách), kéo file `Cai dat Mac-Linux.command` vào cửa sổ rồi Enter. Bấm đúp cũng được nhưng macOS thường chặn file tải từ mạng.
-- **Linux**: `sh "Cai dat Mac-Linux.command"`
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"xyChart":{"plotColorPalette":"#2a78d6","backgroundColor":"#ffffff","titleColor":"#222222","xAxisLabelColor":"#222222","yAxisLabelColor":"#222222","yAxisTitleColor":"#222222"}},"xyChart":{"width":760,"height":260}}}%%
+xychart-beta horizontal
+    title "Log Viewer: thời gian tìm theo số dòng log"
+    x-axis ["100 nghìn dòng: 0,02 s", "1 triệu dòng: 0,20 s", "5 triệu dòng: 1,01 s"]
+    y-axis "Giây" 0 --> 1.2
+    bar [0.025, 0.205, 1.014]
+```
 
-Cài xong có thể xóa thư mục source. Muốn người nhận khỏi nhập cấu hình thì gửi riêng file `.env` để họ đặt cạnh file cài trước khi chạy.
+Tải 24 file log của một ngày từ MinIO (29 MB nén, 1 triệu dòng), tính tới lúc đọc được:
+
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"xyChart":{"plotColorPalette":"#2a78d6","backgroundColor":"#ffffff","titleColor":"#222222","xAxisLabelColor":"#222222","yAxisLabelColor":"#222222","yAxisTitleColor":"#222222"}},"xyChart":{"width":760,"height":260}}}%%
+xychart-beta horizontal
+    title "Tải và giải nén 24 file log (thấp hơn là tốt hơn)"
+    x-axis ["Log Viewer, mở lại từ cache: 0,09 s", "Log Viewer, tải lần đầu: 0,64 s", "Tải và giải nén từng file: 4,32 s"]
+    y-axis "Giây" 0 --> 5
+    bar [0.086, 0.636, 4.322]
+```
+
+MinIO ở đây là bản giả lập, mỗi kết nối 10 MB/s và trễ 30 ms, nên hãy xem đây là tỉ lệ chứ không phải thời gian trên mạng của bạn. Nếu đường mạng của bạn nghẽn ở tổng băng thông thì tải song song sẽ lợi ít hơn.
+
+**Cảm giác khi dùng** (trên trình duyệt, đang mở log 1 triệu dòng):
+
+| Thao tác | Kết quả |
+|---|---:|
+| Khởi động app | 0,01 s (lần chạy đầu tiên 0,5 s) |
+| Mở log đã nạp tới lúc thấy dòng | 0,03 s |
+| Bấm `Enter` tới lúc thấy kết quả tìm | 0,23 s |
+| Nhảy tới dòng bất kỳ | 0,03 s |
+| Cuộn liên tục | 120 khung hình/giây, trang chỉ giữ tối đa 160 dòng |
+| Log realtime từ lúc phát ra tới lúc hiện | khoảng 1 s, chậm nhất 2 s |
+| Formatter, JSON 112 KB (1.000 object) | 0,1 s dạng Bảng, 0,2 s dạng JSON |
+| Formatter, JSON 798 KB (7.000 object) | 0,5 s dạng Bảng, 1,6 s dạng JSON |
+
+**Chi tiết phía server** theo số dòng log:
+
+| Thao tác | 100 nghìn dòng (21 MB) | 1 triệu dòng (213 MB) | 5 triệu dòng (1,07 GB) |
+|---|---:|---:|---:|
+| Mở file `.tar.gz` (giải nén + lập chỉ mục) | 0,06 s | 0,54 s | 2,53 s |
+| Tìm một từ | 0,02 s | 0,20 s | 1,01 s |
+| Lọc `level:ERROR` | 0,02 s | 0,16 s | 0,79 s |
+| Tìm `A OR B` | 0,04 s | 0,35 s | 1,83 s |
+| Lấy 100 dòng ở vị trí bất kỳ | 0,4 ms | 0,3 ms | 0,3 ms |
+| Xuất toàn bộ dòng ERROR ra `.txt.gz` | 0,02 s | 0,17 s | 0,93 s |
+| RAM của server sau khi chạy hết | 60 MB | 61 MB | 62 MB |
+
+<details>
+<summary>Cách đo</summary>
+
+- Máy MacBook chip Apple M4 Pro, RAM 24 GB, macOS 15.6. Đo ngày 31/12/2026.
+- Log giả kiểu Spring Boot, khoảng 1% là ERROR kèm stack trace. Số dòng ở trên là số bản ghi, chưa tính dòng stack trace.
+- Gọi thẳng HTTP API của app trên cùng máy và lấy trung vị: tìm và lọc 7 lần, lấy dòng 50 lần, mở và xuất file 3 lần. File đã nằm sẵn trong bộ nhớ đệm của hệ điều hành. Bảng này chưa gồm thời gian tải từ MinIO và thời gian trình duyệt vẽ.
+- `grep` là bản có sẵn trên macOS (`grep -ic`), đo 3 lần. Bản grep khác hoặc `ripgrep` có thể nhanh hơn, mình chưa so.
+- Tải từ MinIO: đo 3 lần, xóa cache trước mỗi lần tải mới. Bên so sánh là `curl` rồi `tar` lần lượt từng file từ cùng server giả, chưa tính thời gian bấm tay.
+- Trình duyệt: Chromium chạy ẩn, cửa sổ 1360×760. Mở, tìm, nhảy dòng đo 5–15 lần. Cuộn 5 giây, 120 px mỗi khung hình; cuộn rất nhanh (1.500 px mỗi khung hình) thì vẫn 120 khung hình/giây nhưng khoảng 2% số khung hình chưa kịp có chữ.
+- Realtime: Dozzle giả phát 3 dòng mỗi giây, đo 37 dòng. App hỏi log mới mỗi 2 giây nên độ trễ nằm trong khoảng 0–2 giây.
+
+</details>
 
 ---
 
-## Chạy app
+## Cài đặt & cấu hình
 
 ### 1. Cấu hình
 
@@ -85,9 +314,9 @@ Cài xong có thể xóa thư mục source. Muốn người nhận khỏi nhập
 
 ```env
 # URL trang MinIO Console (dán cả link /browser/<bucket> cũng được)
-MINIO_CONSOLE_URL=https://minio.uongoc.vn
+MINIO_CONSOLE_URL=https://minio.example.com
 # URL trang đăng nhập (tùy chọn, nếu khác URL chính)
-MINIO_LOGIN_URL=https://minio.uongoc.vn/login
+MINIO_LOGIN_URL=https://minio.example.com/login
 # Tên đăng nhập + mật khẩu của trang MinIO Console
 MINIO_USERNAME=xxxxx
 MINIO_PASSWORD=xxxxx
@@ -96,6 +325,11 @@ MINIO_BANK_TRANSACTION_BUCKET=accounting-file-logs
 
 # S3 API endpoint — KHÔNG cần điền: app tự dò và lưu lại sau lần đầu
 MINIO_URL=
+
+# Dozzle, chỉ cần khi dùng tab Realtime (user/mật khẩu để trống nếu Dozzle không khóa)
+DOZZLE_URL=https://dozzle.example.com
+DOZZLE_USERNAME=
+DOZZLE_PASSWORD=
 ```
 
 Xem `.env.example` cho đầy đủ các tùy chọn (`PORT`, `CACHE_DIR`, `KEEP_ARCHIVES`, `AUTO_CLEAN_DAYS`).
@@ -132,21 +366,21 @@ Trong mỗi archive có thể chứa file `.log` và file `.gz` (log rotate) ở
 
 ---
 
-## Phím tắt & tương tác nhanh
+## Gửi app cho người khác (chỉ cần gửi source)
 
-| Thao tác | Chức năng |
-|---|---|
-| `Alt+Z` (⌥Z trên Mac) | Bật/tắt tự xuống dòng |
-| `Alt+=` / `Alt+-` (⌥ trên Mac) | Tăng / giảm cỡ chữ log |
-| `Ctrl/Cmd+F` | Focus ô tìm kiếm |
-| `Esc` | Đóng modal / popup |
-| Bấm **số dòng** | Copy nguyên dòng log |
-| Bấm **con mắt** (khi đang lọc) | Mở dòng đó trong log tổng |
-| Bấm **mũi tên hai chiều** ở 2 dòng | So sánh JSON của 2 dòng |
-| Bấm vào đoạn `{...}` | Mở popup JSON |
-| Rê chuột vào `{...}` | Xem nhanh JSON ở panel phải |
-| Kéo mép cột ở header | Đổi độ rộng cột |
-| Bấm vào dòng | Tô sáng dòng để theo dõi |
+**Người gửi**: commit xong thì đóng gói bằng lệnh dưới. Đừng nén tay cả thư mục, vì sẽ kèm theo `.env` (mật khẩu) và log trong `dist/`.
+
+```sh
+git archive --format=zip --prefix=LogViewer/ -o ~/Desktop/LogViewer-source.zip HEAD
+```
+
+**Người nhận**: giải nén rồi chạy file cài. File này tự nhận diện máy, build, cài và tạo icon **Log Viewer**; máy chưa có Go thì tự tải bản dùng tạm (70–80 MB, cần mạng). Chạy lại file cài của source mới để cập nhật, cấu hình được giữ nguyên.
+
+- **Windows**: bấm đúp `Cai dat Windows.cmd`. Nếu hiện "Windows protected your PC" thì bấm **More info → Run anyway**.
+- **macOS**: mở Terminal, gõ `sh ` (có dấu cách), kéo file `Cai dat Mac-Linux.command` vào cửa sổ rồi Enter. Bấm đúp cũng được nhưng macOS thường chặn file tải từ mạng.
+- **Linux**: `sh "Cai dat Mac-Linux.command"`
+
+Cài xong có thể xóa thư mục source. Muốn người nhận khỏi nhập cấu hình thì gửi riêng file `.env` để họ đặt cạnh file cài trước khi chạy.
 
 ---
 
@@ -166,17 +400,14 @@ Mọi thứ xóa được an toàn trong app — file gốc trên MinIO không b
 
 ---
 
----
-
 ## Deploy lên VPS (cho cả team dùng chung)
 
-Nhánh `vps-deploy` chứa bản tối ưu cho chạy nền web: bind ngoài + khóa bằng mật khẩu + build Linux.
+Đặt `HOST=0.0.0.0` để truy cập từ ngoài và `APP_PASSWORD` để khóa bằng mật khẩu.
 
 ### 1. Build & đẩy file lên server
 
 ```sh
-git checkout vps-deploy
-./build.sh          # có thêm LogViewer-linux-amd64 / -arm64 trong dist/
+./build.sh          # có LogViewer-linux-amd64 / -arm64 trong dist/
 ```
 
 Copy 2 file lên VPS (thay IP của bạn):
@@ -193,8 +424,8 @@ ssh root@<IP-VPS> "
 ### 2. File `.env` trên VPS
 
 ```env
-MINIO_CONSOLE_URL=https://minio.uongoc.vn
-MINIO_LOGIN_URL=https://minio.uongoc.vn/login
+MINIO_CONSOLE_URL=https://minio.example.com
+MINIO_LOGIN_URL=https://minio.example.com/login
 MINIO_USERNAME=xxxx
 MINIO_PASSWORD=xxxx
 MINIO_BANK_TRANSACTION_BUCKET=accounting-file-logs
@@ -219,7 +450,7 @@ App chạy ở cổng 8765. Đặt nginx phía trước để có HTTPS + domain
 ```nginx
 server {
     listen 443 ssl;
-    server_name logs.uongoc.vn;
+    server_name logs.example.com;
     # ssl_certificate ...; ssl_certificate_key ...;
 
     location / {
@@ -231,7 +462,7 @@ server {
 }
 ```
 
-> **Bảo mật**: `APP_PASSWORD` khóa toàn bộ API (ai không có mật khẩu chỉ thấy trang nhập khẩu). Cookie phiên sống 30 ngày. Nếu chỉ dùng nội bộ qua VPN/WireGuard thì vẫn nên đặt để chặn scan bừa.
+> **Bảo mật**: `APP_PASSWORD` khóa toàn bộ API (ai không có mật khẩu chỉ thấy trang nhập mật khẩu). Cookie phiên sống 30 ngày. Nếu chỉ dùng nội bộ qua VPN/WireGuard thì vẫn nên đặt để chặn scan bừa.
 
 ### Deploy bằng Docker Compose
 
@@ -321,24 +552,6 @@ chi phí emulation ARM trong GitHub Actions.
 
 Không cần chạy lệnh deploy thủ công; chỉ cần merge code từ `dev` vào `prod`.
 
-### 4. Hiệu năng với log lớn (đã tối ưu sẵn)
-
-- Trình đọc **virtualized + phân đoạn**: trình duyệt chỉ render ~300 dòng đang nhìn; session lớn chia thành đoạn 300.000 dòng, cuộn tới đáy tự nạp đoạn kế — chiều cao cuộn luôn dưới giới hạn của mọi trình duyệt (Firefox/Safari chỉ chịu ~17M px).
-- **Tìm kiếm** quét ~300MB/1 triệu dòng bằng thuật toán không cấp phát từng dòng, trả về tối đa 100.000 số thứ tự dòng, nội dung chỉ tải cho phần đang xem — server ăn ít RAM, không nghẽn GC.
-- Index theo block 64KB: đọc dòng bất kỳ là seek + quét cục bộ, không load nguyên file vào RAM.
-- Cache trên đĩa, giới hạn `MemoryMax=1G` trong systemd đề phòng.
-
-Số liệu đo thực tế (Mac M1, **1.000.000 dòng / 210MB text / 17MB nén**):
-
-| Thao tác | Kết quả |
-|---|---|
-| Giải nén + index | **0.39s** |
-| Đọc 50 dòng tại vị trí bất kỳ | ~1.3ms |
-| Tìm từ khóa quét hết 1 triệu dòng | **0.12–0.2s** |
-| Tìm theo level (55.556 khớp, trả 20.000) | 0.21s |
-| RAM server (sau index + nhiều lần search) | 60–105 MB |
-| DOM trình duyệt khi cuộn 1 triệu dòng | ~300 dòng (không tăng) |
-
 ---
 
 ## Build từ nguồn
@@ -365,6 +578,7 @@ internal/config          đọc/ghi .env
 internal/s3x             client MinIO:
                            - client.go     S3 API trực tiếp (minio-go)
                            - console.go    chế độ qua Console API + tự dò endpoint
+internal/dozzle          client Dozzle: danh sách container, log cũ, stream, CPU/RAM
 internal/store           cache: giải nén stream (tar.gz + .gz lồng), manifest, dọn rác
 internal/logs            parse log Spring Boot, index theo block 64KB (ít RAM), đọc/search bất kỳ dòng
 internal/server          HTTP API + phục vụ UI nhúng
@@ -374,7 +588,9 @@ web/                     giao diện vanilla JS (không framework), virtualized 
 Nguyên tắc hoạt động chính:
 - **Tải**: stream song song 8 archive (lỗi mạng tự thử lại, tối đa 3 lần) → giải nén member `.log` / gunzip `.gz` lồng → ghi vào cache `extracted/<ngày>/<giờ>-...` → ghi manifest `.done.json` (dùng để bỏ qua lần sau).
 - **Index**: mỗi file log quét 1 lần, lưu mốc 64KB (số dòng + offset) → RAM chỉ vài trăm KB/file lớn, đọc dòng bất kỳ bằng seek.
-- **Viewer**: chia block 100 dòng, chỉ render block đang nhìn; chiều cao đo thật rồi cache lại.
+- **Viewer**: chia block 100 dòng, chỉ render block đang nhìn; chiều cao đo thật rồi cache lại. Session lớn chia thành đoạn 300.000 dòng để chiều cao cuộn không vượt giới hạn của trình duyệt.
+- **Tìm kiếm**: quét từng dòng thô không cấp phát bộ nhớ, trả về tối đa 100.000 số thứ tự dòng; nội dung chỉ tải cho phần đang xem.
+- **Realtime**: stream từ Dozzle ghi nối vào một file tạm, chỉ lập chỉ mục phần mới, nên đọc và tìm bằng đúng code của log theo ngày.
 
 ## Xử lý sự cố
 
@@ -386,3 +602,9 @@ Nguyên tắc hoạt động chính:
 | Quét ra số file ít hơn trên Console | Kiểm tra khoảng ngày; chế độ Console liệt kê theo từng ngày — nếu bucket quá lớn có thể chậm, thu hẹp khoảng |
 | Cổng 8765 bị chiếm | Đổi `PORT` trong `.env` hoặc chạy `./LogViewer-macOS-arm64 -port 9001` |
 | Không chọn được file khi "Mở file .tar.gz" | Dùng Chrome/Edge/Safari bản mới, hoặc gõ đường dẫn file vào ô nhập của dialog |
+
+## Giấy phép
+
+Copyright 2026 Newbie1402
+
+Phát hành theo [Apache License 2.0](LICENSE): được dùng, sửa và chia sẻ tự do, kể cả cho mục đích thương mại, miễn là giữ lại thông tin bản quyền, kèm nội dung giấy phép và ghi chú những file đã sửa.
